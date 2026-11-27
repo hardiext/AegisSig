@@ -1,11 +1,12 @@
 
 use {
     anchor_lang::{
-        prelude::Pubkey,
+        prelude::{Clock, Pubkey},
         solana_program::system_program,
         AccountDeserialize,
         InstructionData,
         ToAccountMetas,
+        AccountSerialize
     },
     aegissig_guardrail::constants::*,
     litesvm::LiteSVM,
@@ -19,6 +20,13 @@ const INITIAL_BALANCE: u64 = 2_000_000_000;
 const TEST_AMOUNT: u64 = 100_000_000;
 const TEST_SCORE: u8 = 20;
 
+fn future_timestamp(svm: &LiteSVM, seconds: i64) -> i64 {
+    svm.get_sysvar::<Clock>()
+        .unix_timestamp
+        .checked_add(seconds)
+        .expect("Timestamp calculation should not overflow")
+}
+
 fn setup() -> (LiteSVM, Keypair, Pubkey, Pubkey, Pubkey) {
     let program_id = aegissig_guardrail::id();
 
@@ -28,22 +36,26 @@ fn setup() -> (LiteSVM, Keypair, Pubkey, Pubkey, Pubkey) {
     let vault = Pubkey::find_program_address(
         &[VAULT_SEED, authority.pubkey().as_ref()],
         &program_id,
-    ).0;
+    )
+    .0;
 
     let risk_config = Pubkey::find_program_address(
         &[RISK_CONFIG_SEED, vault.as_ref()],
         &program_id,
-    ).0;
+    )
+    .0;
 
     let risk_assessment = Pubkey::find_program_address(
         &[RISK_ASSESSMENT_SEED, vault.as_ref()],
         &program_id,
-    ).0;
+    )
+    .0;
 
     let custody = Pubkey::find_program_address(
         &[VAULT_SOL_SEED, vault.as_ref()],
         &program_id,
-    ).0;
+    )
+    .0;
 
     let mut svm = LiteSVM::new();
 
@@ -182,6 +194,7 @@ fn get_vault(
     .expect("Vault should deserialize")
 }
 
+// 1. Authorized verifier can create a valid assessment.
 #[test]
 fn test_verify_risk_score_success() {
     let (
@@ -194,6 +207,11 @@ fn test_verify_risk_score_success() {
 
     let recipient = Keypair::new().pubkey();
 
+    let valid_until = future_timestamp(
+        &svm,
+        MAX_ASSESSMENT_TTL_SECONDS,
+    );
+
     let instruction = verify_instruction(
         verifier.pubkey(),
         vault,
@@ -202,7 +220,7 @@ fn test_verify_risk_score_success() {
         recipient,
         TEST_AMOUNT,
         TEST_SCORE,
-        i64::MAX,
+        valid_until,
     );
 
     send_transaction(&mut svm, &verifier, instruction)
@@ -216,12 +234,13 @@ fn test_verify_risk_score_success() {
     assert_eq!(assessment.amount_lamports, TEST_AMOUNT);
     assert_eq!(assessment.risk_score, TEST_SCORE);
     assert_eq!(assessment.nonce, 0);
-    assert_eq!(assessment.valid_until, i64::MAX);
+    assert_eq!(assessment.valid_until, valid_until);
     assert!(!assessment.consumed);
 
     assert_eq!(vault_state.next_nonce, 1);
 }
 
+// 2. Unauthorized verifier cannot create an assessment.
 #[test]
 fn test_verify_risk_score_unauthorized_rejected() {
     let (
@@ -240,6 +259,8 @@ fn test_verify_risk_score_unauthorized_rejected() {
     let original = get_assessment(&svm, &risk_assessment);
     let recipient = Keypair::new().pubkey();
 
+    let valid_until = future_timestamp(&svm, 60);
+
     let instruction = verify_instruction(
         unauthorized.pubkey(),
         vault,
@@ -248,7 +269,7 @@ fn test_verify_risk_score_unauthorized_rejected() {
         recipient,
         TEST_AMOUNT,
         TEST_SCORE,
-        i64::MAX,
+        valid_until,
     );
 
     let result = send_transaction(
@@ -267,6 +288,7 @@ fn test_verify_risk_score_unauthorized_rejected() {
     assert_eq!(vault_state.next_nonce, 0);
 }
 
+// 3. Risk score above the maximum is rejected.
 #[test]
 fn test_verify_risk_score_invalid_score_rejected() {
     let (
@@ -277,6 +299,8 @@ fn test_verify_risk_score_invalid_score_rejected() {
         risk_assessment,
     ) = setup();
 
+    let valid_until = future_timestamp(&svm, 60);
+
     let instruction = verify_instruction(
         verifier.pubkey(),
         vault,
@@ -285,7 +309,7 @@ fn test_verify_risk_score_invalid_score_rejected() {
         Keypair::new().pubkey(),
         TEST_AMOUNT,
         101,
-        i64::MAX,
+        valid_until,
     );
 
     let result = send_transaction(&mut svm, &verifier, instruction);
@@ -298,6 +322,7 @@ fn test_verify_risk_score_invalid_score_rejected() {
     );
 }
 
+// 4. Zero transaction amount is rejected.
 #[test]
 fn test_verify_risk_score_zero_amount_rejected() {
     let (
@@ -308,6 +333,8 @@ fn test_verify_risk_score_zero_amount_rejected() {
         risk_assessment,
     ) = setup();
 
+    let valid_until = future_timestamp(&svm, 60);
+
     let instruction = verify_instruction(
         verifier.pubkey(),
         vault,
@@ -316,7 +343,7 @@ fn test_verify_risk_score_zero_amount_rejected() {
         Keypair::new().pubkey(),
         0,
         TEST_SCORE,
-        i64::MAX,
+        valid_until,
     );
 
     let result = send_transaction(&mut svm, &verifier, instruction);
@@ -329,6 +356,7 @@ fn test_verify_risk_score_zero_amount_rejected() {
     );
 }
 
+// 5. Expired assessment is rejected.
 #[test]
 fn test_verify_risk_score_expired_rejected() {
     let (
@@ -339,6 +367,12 @@ fn test_verify_risk_score_expired_rejected() {
         risk_assessment,
     ) = setup();
 
+    let current_time = svm.get_sysvar::<Clock>().unix_timestamp;
+
+    let valid_until = current_time
+        .checked_sub(1)
+        .expect("Timestamp calculation should not overflow");
+
     let instruction = verify_instruction(
         verifier.pubkey(),
         vault,
@@ -347,7 +381,114 @@ fn test_verify_risk_score_expired_rejected() {
         Keypair::new().pubkey(),
         TEST_AMOUNT,
         TEST_SCORE,
-        -1,
+        valid_until,
+    );
+
+    let result = send_transaction(&mut svm, &verifier, instruction);
+
+    assert!(result.is_err());
+
+    assert_eq!(
+        get_vault(&svm, &vault).next_nonce,
+        0
+    );
+}
+
+// 6. Default recipient is rejected.
+#[test]
+fn test_verify_risk_score_default_recipient_rejected() {
+    let (
+        mut svm,
+        verifier,
+        vault,
+        risk_config,
+        risk_assessment,
+    ) = setup();
+
+    let valid_until = future_timestamp(&svm, 60);
+
+    let instruction = verify_instruction(
+        verifier.pubkey(),
+        vault,
+        risk_config,
+        risk_assessment,
+        Pubkey::default(),
+        TEST_AMOUNT,
+        TEST_SCORE,
+        valid_until,
+    );
+
+    let result = send_transaction(&mut svm, &verifier, instruction);
+
+    assert!(result.is_err());
+
+    assert_eq!(
+        get_vault(&svm, &vault).next_nonce,
+        0
+    );
+}
+
+// 7. Maximum allowed TTL (300 seconds) is accepted.
+#[test]
+fn test_verify_risk_score_max_ttl_accepted() {
+    let (
+        mut svm,
+        verifier,
+        vault,
+        risk_config,
+        risk_assessment,
+    ) = setup();
+
+    let valid_until = future_timestamp(
+        &svm,
+        MAX_ASSESSMENT_TTL_SECONDS,
+    );
+
+    let instruction = verify_instruction(
+        verifier.pubkey(),
+        vault,
+        risk_config,
+        risk_assessment,
+        Keypair::new().pubkey(),
+        TEST_AMOUNT,
+        TEST_SCORE,
+        valid_until,
+    );
+
+    send_transaction(&mut svm, &verifier, instruction)
+        .expect("Maximum allowed TTL should be accepted");
+
+    let assessment = get_assessment(&svm, &risk_assessment);
+
+    assert_eq!(assessment.valid_until, valid_until);
+    assert!(!assessment.consumed);
+}
+
+// 8. TTL above 300 seconds is rejected.
+#[test]
+fn test_verify_risk_score_ttl_too_long_rejected() {
+    let (
+        mut svm,
+        verifier,
+        vault,
+        risk_config,
+        risk_assessment,
+    ) = setup();
+
+    let valid_until = future_timestamp(
+        &svm,
+        MAX_ASSESSMENT_TTL_SECONDS + 1,
+    );
+
+    let instruction = verify_instruction(
+        verifier.pubkey(),
+        vault,
+        risk_config,
+        risk_assessment,
+        Keypair::new().pubkey(),
+        TEST_AMOUNT,
+        TEST_SCORE,
+        valid_until,
     );
 
     let result = send_transaction(&mut svm, &verifier, instruction);
@@ -361,7 +502,7 @@ fn test_verify_risk_score_expired_rejected() {
 }
 
 #[test]
-fn test_verify_risk_score_default_recipient_rejected() {
+fn test_verify_risk_score_overwrite_increments_nonce() {
     let (
         mut svm,
         verifier,
@@ -370,23 +511,147 @@ fn test_verify_risk_score_default_recipient_rejected() {
         risk_assessment,
     ) = setup();
 
+    let first_recipient = Keypair::new().pubkey();
+    let second_recipient = Keypair::new().pubkey();
+
+    // First assessment.
+    let first_valid_until = future_timestamp(&svm, 60);
+
+    let first_instruction = verify_instruction(
+        verifier.pubkey(),
+        vault,
+        risk_config,
+        risk_assessment,
+        first_recipient,
+        TEST_AMOUNT,
+        TEST_SCORE,
+        first_valid_until,
+    );
+
+    send_transaction(&mut svm, &verifier, first_instruction)
+        .expect("First assessment should succeed");
+
+    let first = get_assessment(&svm, &risk_assessment);
+
+    assert_eq!(first.nonce, 0);
+    assert_eq!(first.recipient, first_recipient);
+    assert!(!first.consumed);
+
+    // Second assessment overwrites the first one.
+    let second_valid_until = future_timestamp(&svm, 120);
+
+    let second_instruction = verify_instruction(
+        verifier.pubkey(),
+        vault,
+        risk_config,
+        risk_assessment,
+        second_recipient,
+        TEST_AMOUNT * 2,
+        TEST_SCORE,
+        second_valid_until,
+    );
+
+    send_transaction(&mut svm, &verifier, second_instruction)
+        .expect("Second assessment should overwrite the first");
+
+    let assessment = get_assessment(&svm, &risk_assessment);
+    let vault_state = get_vault(&svm, &vault);
+
+    assert_eq!(assessment.nonce, 1);
+    assert_eq!(assessment.recipient, second_recipient);
+    assert_eq!(assessment.amount_lamports, TEST_AMOUNT * 2);
+    assert_eq!(assessment.valid_until, second_valid_until);
+    assert!(!assessment.consumed);
+
+    assert_eq!(vault_state.next_nonce, 2);
+}
+
+
+
+#[test]
+fn test_verify_risk_score_exact_expiration_boundary_rejected() {
+    let (
+        mut svm,
+        verifier,
+        vault,
+        risk_config,
+        risk_assessment,
+    ) = setup();
+
+    let current_time = svm.get_sysvar::<Clock>().unix_timestamp;
+
     let instruction = verify_instruction(
         verifier.pubkey(),
         vault,
         risk_config,
         risk_assessment,
-        Pubkey::default(),
+        Keypair::new().pubkey(),
         TEST_AMOUNT,
         TEST_SCORE,
-        i64::MAX,
+        current_time,
     );
 
     let result = send_transaction(&mut svm, &verifier, instruction);
 
-    assert!(result.is_err());
+    assert!(
+        result.is_err(),
+        "Assessment expiring exactly now must be rejected"
+    );
+
+    assert_eq!(get_vault(&svm, &vault).next_nonce, 0);
+}
+
+
+#[test]
+fn test_verify_risk_score_nonce_overflow_rejected() {
+    let (
+        mut svm,
+        verifier,
+        vault,
+        risk_config,
+        risk_assessment,
+    ) = setup();
+
+    // Force nonce to u64::MAX.
+    let mut vault_state = get_vault(&svm, &vault);
+    vault_state.next_nonce = u64::MAX;
+
+    let mut serialized = Vec::new();
+    vault_state
+        .try_serialize(&mut serialized)
+        .expect("Vault serialization should succeed");
+
+    let mut vault_account = svm
+        .get_account(&vault)
+        .expect("Vault account should exist");
+
+    vault_account.data = serialized;
+
+    svm.set_account(vault, vault_account)
+        .expect("Vault account update should succeed");
+
+    // Attempt to create a new assessment.
+    let instruction = verify_instruction(
+        verifier.pubkey(),
+        vault,
+        risk_config,
+        risk_assessment,
+        Keypair::new().pubkey(),
+        TEST_AMOUNT,
+        TEST_SCORE,
+        future_timestamp(&svm, 60),
+    );
+
+    let result = send_transaction(&mut svm, &verifier, instruction);
+
+    assert!(
+        result.is_err(),
+        "Nonce overflow must be rejected"
+    );
 
     assert_eq!(
         get_vault(&svm, &vault).next_nonce,
-        0
+        u64::MAX,
+        "Nonce must remain unchanged after failed transaction"
     );
 }

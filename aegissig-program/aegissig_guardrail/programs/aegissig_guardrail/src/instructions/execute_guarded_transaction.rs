@@ -9,6 +9,7 @@ use anchor_lang::{
 
 use crate::{
     constants::{
+        MAX_WINDOW_SECONDS,
         RISK_ASSESSMENT_SEED,
         RISK_CONFIG_SEED,
         VAULT_SEED,
@@ -58,7 +59,7 @@ pub struct ExecuteGuardedTransaction<'info> {
     pub custody: UncheckedAccount<'info>,
 
     #[account(mut)]
-    /// CHECK: Recipient is the destination of the validated SOL transfer.
+    /// CHECK: Recipient must be a non-executable, zero-data System Program account.
     pub recipient: UncheckedAccount<'info>,
 
     pub system_program: Program<'info, System>,
@@ -69,6 +70,7 @@ pub fn execute_guarded_transaction_handler(
     recipient: Pubkey,
     amount_lamports: u64,
 ) -> Result<()> {
+    // 1. Validate transfer amount.
     require!(
         amount_lamports > 0,
         GuardrailError::InvalidAmount
@@ -76,7 +78,7 @@ pub fn execute_guarded_transaction_handler(
 
     let current_time = Clock::get()?.unix_timestamp;
 
-    // 1. Validate transaction recipient and amount.
+    // 2. Validate assessment recipient and amount.
     let assessment = &ctx.accounts.risk_assessment;
 
     require!(
@@ -90,7 +92,7 @@ pub fn execute_guarded_transaction_handler(
         GuardrailError::AssessmentMismatch
     );
 
-    // 2. Prevent assessment replay.
+    // 3. Prevent assessment replay.
     require!(
         !assessment.consumed,
         GuardrailError::AssessmentAlreadyConsumed
@@ -106,24 +108,35 @@ pub fn execute_guarded_transaction_handler(
         GuardrailError::InvalidNonce
     );
 
-    // 3. Validate assessment expiration.
+    // 4. Validate assessment expiration.
     require!(
         assessment.valid_until > current_time,
         GuardrailError::AssessmentExpired
     );
 
-    // 4. Validate risk threshold.
+    // 5. Validate risk threshold.
     require!(
         assessment.risk_score <= ctx.accounts.risk_config.max_risk_score,
         GuardrailError::RiskScoreTooHigh
     );
 
-    // 5. Validate spending window and limit.
+    // 6. Validate spending window configuration.
     let vault = &ctx.accounts.vault;
+
+    require!(
+        vault.window_seconds > 0
+            && vault.window_seconds <= MAX_WINDOW_SECONDS,
+        GuardrailError::InvalidSpendingWindow
+    );
 
     let elapsed = current_time
         .checked_sub(vault.window_started_at)
         .ok_or(GuardrailError::InvalidSpendingWindow)?;
+
+    require!(
+        elapsed >= 0,
+        GuardrailError::InvalidSpendingWindow
+    );
 
     let reset_window = elapsed >= vault.window_seconds;
 
@@ -140,7 +153,17 @@ pub fn execute_guarded_transaction_handler(
         GuardrailError::SpendLimitExceeded
     );
 
-    // 6. Validate custody balance while preserving rent reserve.
+    // 7. Validate recipient account.
+    let recipient_info = ctx.accounts.recipient.to_account_info();
+
+    require!(
+        recipient_info.owner == &system_program::ID
+            && recipient_info.data_is_empty()
+            && !recipient_info.executable,
+        GuardrailError::InvalidConfiguration
+    );
+
+    // 8. Validate custody balance while preserving rent reserve.
     let custody_balance = ctx.accounts.custody.lamports();
 
     let rent_reserve = Rent::get()?.minimum_balance(0);
@@ -154,14 +177,16 @@ pub fn execute_guarded_transaction_handler(
         GuardrailError::InsufficientVaultBalance
     );
 
-    // 7. Prevent transfers to the custody or vault state account.
+    // 9. Prevent transfers to protocol-controlled accounts.
     require!(
         recipient != ctx.accounts.custody.key()
-            && recipient != ctx.accounts.vault.key(),
+            && recipient != ctx.accounts.vault.key()
+            && recipient != ctx.accounts.risk_config.key()
+            && recipient != ctx.accounts.risk_assessment.key(),
         GuardrailError::InvalidConfiguration
     );
 
-    // 8. Execute PDA-signed System Program transfer.
+    // 10. Execute PDA-signed System Program transfer.
     let vault_key = ctx.accounts.vault.key();
     let custody_bump = [ctx.accounts.vault.custody_bump];
 
@@ -181,13 +206,13 @@ pub fn execute_guarded_transaction_handler(
         &transfer_instruction,
         &[
             ctx.accounts.custody.to_account_info(),
-            ctx.accounts.recipient.to_account_info(),
+            recipient_info,
             ctx.accounts.system_program.to_account_info(),
         ],
         &[signer_seeds],
     )?;
 
-    // 9. Update vault state and consume assessment.
+    // 11. Update vault state and consume assessment.
     let vault = &mut ctx.accounts.vault;
 
     if reset_window {

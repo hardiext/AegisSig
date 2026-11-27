@@ -43,4 +43,7 @@ pub enum GuardrailError {
 
     #[msg("Insufficient vault balance")]
     InsufficientVaultBalance,
+
+    #[msg("Risk assessment TTL exceeds maximum allowed duration")]
+    AssessmentTtlTooLong,
 }

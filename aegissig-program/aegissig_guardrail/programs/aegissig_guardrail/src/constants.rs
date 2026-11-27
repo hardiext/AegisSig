@@ -18,3 +18,5 @@ pub const MAX_RISK_SCORE: u8 = 100;
 pub const DEFAULT_MAX_RISK_SCORE: u8 = 30;
 
 pub const MAX_WINDOW_SECONDS: i64 = 31_536_000;
+
+pub const MAX_ASSESSMENT_TTL_SECONDS: i64 = 300;

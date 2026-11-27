@@ -4,6 +4,7 @@ use anchor_lang::prelude::*;
 use crate::{
     constants::{
         MAX_RISK_SCORE,
+        MAX_ASSESSMENT_TTL_SECONDS,
         RISK_ASSESSMENT_SEED,
         RISK_CONFIG_SEED,
         VAULT_SEED,
@@ -68,6 +69,15 @@ pub fn verify_risk_score_handler(
     require!(
         valid_until > current_time,
         GuardrailError::AssessmentExpired
+    );
+
+    let max_valid_until = current_time
+    .checked_add(MAX_ASSESSMENT_TTL_SECONDS)
+    .ok_or(GuardrailError::ArithmeticOverflow)?;
+
+    require!(
+        valid_until <= max_valid_until,
+        GuardrailError::AssessmentTtlTooLong
     );
 
     let vault = &mut ctx.accounts.vault;

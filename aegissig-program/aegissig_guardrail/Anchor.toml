@@ -6,10 +6,10 @@ skip_local_validator = true
 resolution = true
 skip-lint = false
 
-[programs.localnet]
-aegissig_guardrail = "4aGdA6Tq7X4j59T9FZ3pESMnUjvWdL9WNENvHdK4KPx9"
-
 [programs.devnet]
+aegissig_guardrail = "14RMNyr6wBa49gM2Vtw4vC3kRFuTxSKCE2ph923VkpuF"
+
+[programs.localnet]
 aegissig_guardrail = "4aGdA6Tq7X4j59T9FZ3pESMnUjvWdL9WNENvHdK4KPx9"
 
 [provider]
