@@ -1,0 +1,22 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+aegissig_guardrail = "4aGdA6Tq7X4j59T9FZ3pESMnUjvWdL9WNENvHdK4KPx9"
+
+[programs.devnet]
+aegissig_guardrail = "4aGdA6Tq7X4j59T9FZ3pESMnUjvWdL9WNENvHdK4KPx9"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/aegissig-devnet.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]
