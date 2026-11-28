@@ -1,0 +1,368 @@
+import type { ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
+import { HELIUS_API_BASE_URL } from "@/constants/network.constants";
+import { getSolanaConnection } from "@/lib/solana/connection";
+import type { SolanaNetwork, Transfer } from "@/types/common.types";
+
+interface HeliusNativeTransfer {
+  fromUserAccount?: string | null;
+  toUserAccount?: string | null;
+  amount?: number;
+}
+
+interface HeliusTokenTransfer {
+  fromUserAccount?: string | null;
+  toUserAccount?: string | null;
+  fromTokenAccount?: string | null;
+  toTokenAccount?: string | null;
+  tokenAmount?: number;
+  mint?: string | null;
+}
+
+interface HeliusTokenBalanceChange {
+  userAccount?: string;
+  tokenAccount?: string;
+  mint?: string;
+  rawTokenAmount?: {
+    tokenAmount?: string;
+    decimals?: number;
+  };
+}
+
+interface HeliusAccountData {
+  account?: string;
+  tokenBalanceChanges?: HeliusTokenBalanceChange[];
+}
+
+interface HeliusEnhancedTransaction {
+  signature: string;
+  timestamp: number;
+  transactionError?: unknown;
+  nativeTransfers?: HeliusNativeTransfer[];
+  tokenTransfers?: HeliusTokenTransfer[];
+  accountData?: HeliusAccountData[];
+}
+
+export interface FetchTransfersOptions {
+  limit?: number;
+}
+
+export interface FetchTransfersResult {
+  transfers: Transfer[];
+  provider: "helius" | "solana-rpc";
+}
+
+function isParsedInstruction(
+  ix: ParsedInstruction | PartiallyDecodedInstruction
+): ix is ParsedInstruction {
+  return "parsed" in ix && typeof ix.parsed === "object" && ix.parsed !== null;
+}
+
+function extractRawTokenAmountFromAccountData(
+  tx: HeliusEnhancedTransaction,
+  mint: string,
+  toUserAccount: string
+): number | null {
+  if (!tx.accountData) return null;
+  for (const entry of tx.accountData) {
+    for (const change of entry.tokenBalanceChanges ?? []) {
+      if (
+        change.mint === mint &&
+        change.userAccount === toUserAccount &&
+        change.rawTokenAmount?.tokenAmount
+      ) {
+        const parsed = Number(change.rawTokenAmount.tokenAmount);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return Math.trunc(parsed);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses Helius Enhanced Transaction objects into normalized Transfer records.
+ * Native SOL amounts from Helius are already in integer lamports.
+ */
+export function parseHeliusTransactions(
+  transactions: HeliusEnhancedTransaction[]
+): Transfer[] {
+  const transfers: Transfer[] = [];
+
+  for (const tx of transactions) {
+    if (tx.transactionError) continue;
+    const timestamp = tx.timestamp
+      ? new Date(tx.timestamp * 1000).toISOString()
+      : new Date(0).toISOString();
+
+    for (const nt of tx.nativeTransfers ?? []) {
+      if (
+        nt.fromUserAccount &&
+        nt.toUserAccount &&
+        typeof nt.amount === "number" &&
+        nt.amount > 0 &&
+        nt.fromUserAccount !== nt.toUserAccount
+      ) {
+        transfers.push({
+          signature: tx.signature,
+          fromAddress: nt.fromUserAccount,
+          toAddress: nt.toUserAccount,
+          amount: Math.trunc(nt.amount),
+          mint: null,
+          timestamp,
+        });
+      }
+    }
+
+    for (const tt of tx.tokenTransfers ?? []) {
+      const from = tt.fromUserAccount ?? tt.fromTokenAccount;
+      const to = tt.toUserAccount ?? tt.toTokenAccount;
+      const mint = tt.mint ?? null;
+      if (!from || !to || !mint || from === to) continue;
+
+      const rawFromAccountData = tt.toUserAccount
+        ? extractRawTokenAmountFromAccountData(tx, mint, tt.toUserAccount)
+        : null;
+      const fallbackAmount =
+        typeof tt.tokenAmount === "number" && Number.isFinite(tt.tokenAmount)
+          ? Math.round(tt.tokenAmount)
+          : 0;
+      const amount = rawFromAccountData ?? fallbackAmount;
+
+      if (amount > 0) {
+        transfers.push({
+          signature: tx.signature,
+          fromAddress: from,
+          toAddress: to,
+          amount,
+          mint,
+          timestamp,
+        });
+      }
+    }
+  }
+
+  return transfers;
+}
+
+/**
+ * Strictly parses Solana RPC `ParsedTransactionWithMeta` instructions and inner instructions.
+ * Never infers transfers solely from `accountKeys`.
+ */
+export function parseSolanaRpcTransaction(
+  signature: string,
+  tx: ParsedTransactionWithMeta
+): Transfer[] {
+  if (!tx.meta || tx.meta.err) return [];
+
+  const transfers: Transfer[] = [];
+  const timestamp = tx.blockTime
+    ? new Date(tx.blockTime * 1000).toISOString()
+    : new Date(0).toISOString();
+
+  // Map token account pubkey -> { owner, mint } from pre/post token balances
+  const tokenAccountInfo = new Map<string, { owner: string; mint: string }>();
+  const accountKeys = tx.transaction.message.accountKeys;
+  for (const tb of [
+    ...(tx.meta.preTokenBalances ?? []),
+    ...(tx.meta.postTokenBalances ?? []),
+  ]) {
+    const tokenAccountKey = accountKeys[tb.accountIndex]?.pubkey?.toBase58();
+    if (tokenAccountKey && tb.owner && tb.mint) {
+      tokenAccountInfo.set(tokenAccountKey, {
+        owner: tb.owner,
+        mint: tb.mint,
+      });
+    }
+  }
+
+  const allInstructions: Array<ParsedInstruction | PartiallyDecodedInstruction> = [
+    ...tx.transaction.message.instructions,
+    ...(tx.meta.innerInstructions ?? []).flatMap((inner) => inner.instructions),
+  ];
+
+  for (const ix of allInstructions) {
+    if (!isParsedInstruction(ix)) continue;
+    const info = ix.parsed?.info as Record<string, unknown> | undefined;
+    const type = ix.parsed?.type as string | undefined;
+    if (!info || !type) continue;
+
+    if (
+      ix.program === "system" &&
+      (type === "transfer" || type === "transferWithSeed")
+    ) {
+      const source = typeof info.source === "string" ? info.source : null;
+      const destination =
+        typeof info.destination === "string" ? info.destination : null;
+      const lamports =
+        typeof info.lamports === "number" ? Math.trunc(info.lamports) : 0;
+
+      if (source && destination && lamports > 0 && source !== destination) {
+        transfers.push({
+          signature,
+          fromAddress: source,
+          toAddress: destination,
+          amount: lamports,
+          mint: null,
+          timestamp,
+        });
+      }
+      continue;
+    }
+
+    if (
+      (ix.program === "spl-token" || ix.program === "spl-token-2022") &&
+      (type === "transfer" || type === "transferChecked")
+    ) {
+      const sourceAccount =
+        typeof info.source === "string" ? info.source : null;
+      const destAccount =
+        typeof info.destination === "string" ? info.destination : null;
+      if (!sourceAccount || !destAccount) continue;
+
+      const sourceMeta = tokenAccountInfo.get(sourceAccount);
+      const destMeta = tokenAccountInfo.get(destAccount);
+      const fromAddress =
+        sourceMeta?.owner ??
+        (typeof info.authority === "string" ? info.authority : sourceAccount);
+      const toAddress = destMeta?.owner ?? destAccount;
+      const mint =
+        (typeof info.mint === "string" ? info.mint : null) ??
+        destMeta?.mint ??
+        sourceMeta?.mint ??
+        null;
+
+      let rawAmount = 0;
+      if (typeof info.amount === "string") {
+        rawAmount = Math.trunc(Number(info.amount));
+      } else if (
+        info.tokenAmount &&
+        typeof (info.tokenAmount as Record<string, unknown>).amount === "string"
+      ) {
+        rawAmount = Math.trunc(
+          Number((info.tokenAmount as Record<string, unknown>).amount)
+        );
+      }
+
+      if (
+        fromAddress &&
+        toAddress &&
+        fromAddress !== toAddress &&
+        rawAmount > 0 &&
+        mint
+      ) {
+        transfers.push({
+          signature,
+          fromAddress,
+          toAddress,
+          amount: rawAmount,
+          mint,
+          timestamp,
+        });
+      }
+    }
+  }
+
+  return transfers;
+}
+
+async function fetchTransfersFromHelius(
+  address: string,
+  network: SolanaNetwork,
+  apiKey: string,
+  limit: number
+): Promise<Transfer[]> {
+  const baseUrl = HELIUS_API_BASE_URL[network];
+  const url = `${baseUrl}/v0/addresses/${encodeURIComponent(
+    address
+  )}/transactions?api-key=${encodeURIComponent(apiKey)}&limit=${limit}`;
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `Helius API error (${response.status}): ${response.statusText}`
+    );
+  }
+
+  const payload = (await response.json()) as HeliusEnhancedTransaction[];
+  if (!Array.isArray(payload)) {
+    throw new Error("Unexpected Helius response payload");
+  }
+
+  return parseHeliusTransactions(payload);
+}
+
+async function fetchTransfersFromSolanaRpc(
+  address: string,
+  network: SolanaNetwork,
+  limit: number
+): Promise<Transfer[]> {
+  const connection = getSolanaConnection(network);
+  const pubkey = new PublicKey(address);
+  const sigInfos = await connection.getSignaturesForAddress(pubkey, { limit });
+
+  const validSigs = sigInfos
+    .filter((item) => item.err === null)
+    .map((item) => item.signature);
+
+  if (validSigs.length === 0) return [];
+
+  const parsedTxs = await connection.getParsedTransactions(validSigs, {
+    maxSupportedTransactionVersion: 0,
+  });
+
+  const transfers: Transfer[] = [];
+  for (let i = 0; i < validSigs.length; i++) {
+    const tx = parsedTxs[i];
+    if (!tx) continue;
+    transfers.push(...parseSolanaRpcTransaction(validSigs[i], tx));
+  }
+  return transfers;
+}
+
+/**
+ * Fetches parsed SOL and SPL token transfers for a wallet address on a specific Solana network.
+ * Uses Helius Enhanced Transactions API when `HELIUS_API_KEY` is configured on the server,
+ * falling back to Solana RPC `getParsedTransactions` when Helius is unconfigured.
+ */
+export async function fetchWalletTransfers(
+  address: string,
+  network: SolanaNetwork,
+  options: FetchTransfersOptions = {}
+): Promise<FetchTransfersResult> {
+  const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
+  const heliusApiKey = process.env.HELIUS_API_KEY;
+
+  if (heliusApiKey) {
+    try {
+      const transfers = await fetchTransfersFromHelius(
+        address,
+        network,
+        heliusApiKey,
+        limit
+      );
+      return { transfers, provider: "helius" };
+    } catch (heliusError) {
+      // Fall back to standard RPC if Helius fails temporarily
+      try {
+        const transfers = await fetchTransfersFromSolanaRpc(
+          address,
+          network,
+          limit
+        );
+        return { transfers, provider: "solana-rpc" };
+      } catch {
+        throw heliusError;
+      }
+    }
+  }
+
+  const transfers = await fetchTransfersFromSolanaRpc(address, network, limit);
+  return { transfers, provider: "solana-rpc" };
+}
