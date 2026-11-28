@@ -225,7 +225,7 @@ fn test_update_risk_config_default_verifier_rejected() {
 
 #[test]
 fn test_update_risk_config_unauthorized_rejected() {
-    let (mut svm, authority, _verifier, vault, risk_config) = setup();
+    let (mut svm, _authority, _verifier, vault, risk_config) = setup();
 
     let unauthorized = Keypair::new();
 

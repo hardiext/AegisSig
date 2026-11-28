@@ -46,4 +46,13 @@ pub enum GuardrailError {
 
     #[msg("Risk assessment TTL exceeds maximum allowed duration")]
     AssessmentTtlTooLong,
+
+        #[msg("Ed25519 verification instruction is missing")]
+    MissingEd25519Instruction,
+
+    #[msg("Invalid Ed25519 verification instruction")]
+    InvalidEd25519Instruction,
+
+    #[msg("Risk assessment signature or payload is invalid")]
+    InvalidRiskAssessmentSignature,
 }

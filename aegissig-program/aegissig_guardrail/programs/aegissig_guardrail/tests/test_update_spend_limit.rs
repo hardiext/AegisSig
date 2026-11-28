@@ -196,7 +196,7 @@ fn test_update_spend_limit_zero_rejected() {
 
 #[test]
 fn test_update_spend_limit_unauthorized_rejected() {
-    let (mut svm, authority, _verifier, vault) = setup();
+    let (mut svm, _authority, _verifier, vault) = setup();
 
     let unauthorized = Keypair::new();
 

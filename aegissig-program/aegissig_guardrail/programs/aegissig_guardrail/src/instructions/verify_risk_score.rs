@@ -1,4 +1,3 @@
-
 use anchor_lang::prelude::*;
 
 use crate::{
@@ -10,26 +9,27 @@ use crate::{
         VAULT_SEED,
     },
     error::GuardrailError,
+    instructions::ed25519::{
+        build_risk_message,
+        verify_ed25519_instruction,
+        RISK_MESSAGE_LEN,
+    },
     state::{RiskAssessment, RiskConfig, VaultState},
 };
 
 #[derive(Accounts)]
 pub struct VerifyRiskScore<'info> {
-    pub verifier: Signer<'info>,
-
-   #[account(
-    mut,
-    seeds = [VAULT_SEED, vault.authority.as_ref()],
-    bump = vault.bump
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, vault.authority.as_ref()],
+        bump = vault.bump
     )]
     pub vault: Account<'info, VaultState>,
 
     #[account(
         seeds = [RISK_CONFIG_SEED, vault.key().as_ref()],
         bump = risk_config.bump,
-        has_one = vault @ GuardrailError::InvalidConfiguration,
-        constraint = risk_config.authorized_verifier == verifier.key()
-            @ GuardrailError::UnauthorizedVerifier
+        has_one = vault @ GuardrailError::InvalidConfiguration
     )]
     pub risk_config: Account<'info, RiskConfig>,
 
@@ -40,6 +40,10 @@ pub struct VerifyRiskScore<'info> {
         has_one = vault @ GuardrailError::InvalidConfiguration
     )]
     pub risk_assessment: Account<'info, RiskAssessment>,
+
+    /// CHECK: Address is constrained to the canonical instructions sysvar.
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions: UncheckedAccount<'info>,
 }
 
 pub fn verify_risk_score_handler(
@@ -72,8 +76,8 @@ pub fn verify_risk_score_handler(
     );
 
     let max_valid_until = current_time
-    .checked_add(MAX_ASSESSMENT_TTL_SECONDS)
-    .ok_or(GuardrailError::ArithmeticOverflow)?;
+        .checked_add(MAX_ASSESSMENT_TTL_SECONDS)
+        .ok_or(GuardrailError::ArithmeticOverflow)?;
 
     require!(
         valid_until <= max_valid_until,
@@ -82,12 +86,31 @@ pub fn verify_risk_score_handler(
 
     let vault = &mut ctx.accounts.vault;
     let assessment = &mut ctx.accounts.risk_assessment;
+    let risk_config = &ctx.accounts.risk_config;
 
-    let next_nonce = vault.next_nonce
+    let current_nonce = vault.next_nonce;
+
+    let next_nonce = current_nonce
         .checked_add(1)
         .ok_or(GuardrailError::ArithmeticOverflow)?;
 
-    let current_nonce = vault.next_nonce;
+    let expected_message: [u8; RISK_MESSAGE_LEN] = build_risk_message(
+        &crate::ID,
+        &vault.key(),
+        &recipient,
+        amount_lamports,
+        risk_score,
+        current_nonce,
+        valid_until,
+    );
+
+    let instructions_sysvar = ctx.accounts.instructions.to_account_info();
+
+    verify_ed25519_instruction(
+        &instructions_sysvar,
+        &risk_config.authorized_verifier,
+        &expected_message,
+    )?;
 
     assessment.vault = vault.key();
     assessment.recipient = recipient;
@@ -99,7 +122,7 @@ pub fn verify_risk_score_handler(
 
     vault.next_nonce = next_nonce;
 
-    msg!("AegisSig risk assessment created");
+    msg!("AegisSig signed risk assessment accepted");
     msg!("Recipient: {}", recipient);
     msg!("Amount: {} lamports", amount_lamports);
     msg!("Risk score: {}", risk_score);
