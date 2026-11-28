@@ -1,0 +1,14 @@
+export const RISK_THRESHOLDS = {
+  LOW: 29,
+  MEDIUM: 69,
+  HIGH: 89,
+  CRITICAL: 100,
+} as const;
+
+export const RISK_WEIGHTS = {
+  THREAT_INTELLIGENCE: 0.4,
+  FUNDING_GRAPH: 0.3,
+  BEHAVIORAL_ANOMALY: 0.15,
+  TOKEN_APPROVAL: 0.1,
+  WALLET_CONTEXT: 0.05,
+} as const;
