@@ -1,1137 +1,977 @@
-
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
-  ChevronRight,
+  Check,
+  Copy,
+  Database,
+  ExternalLink,
   GitBranch,
+  Layers,
+  LoaderCircle,
   Network,
+  RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Wallet,
-  X,
   ZoomIn,
   ZoomOut,
-  RotateCcw,
 } from "lucide-react";
+import type {
+  GraphEdge,
+  GraphNode,
+  RiskLevel,
+  SolanaNetwork,
+} from "@/types/common.types";
+import type {
+  CommonFunderCluster,
+  RelatedWalletSummary,
+} from "@/types/api.types";
+import {
+  useIntelligenceGraph,
+  type HopFilter,
+  type RiskFilter,
+} from "@/features/intelligence-ui/hooks/useIntelligenceGraph";
+import { formatLamportsToSol } from "@/features/scanner/services/vault-execution.service";
 
-type NodeType = "target" | "suspicious" | "intermediary" | "normal";
-type RiskFilter = "all" | "high" | "medium" | "low";
-type NetworkDepth = "direct" | "2hop";
+const SAMPLE_WALLET = "4ctAq8ee8qXHd8wx2K7gwZw43Jnm3eFbptcotWb4WiA3";
 
-type WalletNode = {
-  id: string;
-  label: string;
-  address: string;
-  x: number;
-  y: number;
-  hop: number;
-  type: NodeType;
-  balance: string;
-  transactions: number;
-  risk: number;
-  description: string;
+const riskColorMap: Record<RiskLevel, string> = {
+  critical: "#ef4444",
+  high: "#f59e0b",
+  medium: "#3b82f6",
+  low: "#22c55e",
 };
 
-type WalletEdge = {
-  from: string;
-  to: string;
-  amount: string;
-  timestamp: string;
-  signature: string;
+const riskBadgeClass: Record<RiskLevel, string> = {
+  critical: "bg-danger-muted text-danger",
+  high: "bg-warning-muted text-warning",
+  medium: "bg-info-muted text-info",
+  low: "bg-success-muted text-success",
 };
 
-const nodes: WalletNode[] = [
-  {
-    id: "target",
-    label: "Target wallet",
-    address: "7xKp9mQ2vR4nW8aL3sT6yH5jF1bD9eC2",
-    x: 380,
-    y: 210,
-    hop: 0,
-    type: "target",
-    balance: "12.45 SOL",
-    transactions: 148,
-    risk: 87,
-    description: "Wallet currently being investigated.",
-  },
-  {
-    id: "source-1",
-    label: "Funding source A",
-    address: "9wF3kL8mN2pQ5vR7xT1aB4cD6eH9jK2",
-    x: 165,
-    y: 105,
-    hop: 1,
-    type: "suspicious",
-    balance: "245.80 SOL",
-    transactions: 392,
-    risk: 96,
-    description:
-      "Direct funding source associated with a flagged wallet cluster.",
-  },
-  {
-    id: "source-2",
-    label: "Funding source B",
-    address: "4mR8vK2xP6nT9wL3aB5cD7eH1jF4qS",
-    x: 165,
-    y: 315,
-    hop: 1,
-    type: "intermediary",
-    balance: "82.30 SOL",
-    transactions: 87,
-    risk: 64,
-    description:
-      "Intermediate wallet with repeated transfers to the target.",
-  },
-  {
-    id: "source-3",
-    label: "Funding source C",
-    address: "2nB6vX9mQ4pR7wK1aT5cD8eH3jF6sL",
-    x: 595,
-    y: 105,
-    hop: 1,
-    type: "suspicious",
-    balance: "183.20 SOL",
-    transactions: 276,
-    risk: 91,
-    description:
-      "Wallet linked to multiple suspicious funding activities.",
-  },
-  {
-    id: "source-4",
-    label: "Funding source D",
-    address: "8qT4mN7vK2xP5wR9aB1cD6eH3jF8sL",
-    x: 595,
-    y: 315,
-    hop: 1,
-    type: "normal",
-    balance: "18.60 SOL",
-    transactions: 42,
-    risk: 18,
-    description:
-      "No significant suspicious indicators in this demo dataset.",
-  },
-  {
-    id: "hop-1",
-    label: "Linked wallet 01",
-    address: "5aC8dE2fG6hJ9kL3mN7pQ1rT4vW8xB",
-    x: 65,
-    y: 40,
-    hop: 2,
-    type: "suspicious",
-    balance: "510.40 SOL",
-    transactions: 524,
-    risk: 98,
-    description: "Second-hop wallet connected to Funding source A.",
-  },
-  {
-    id: "hop-2",
-    label: "Linked wallet 02",
-    address: "3pL7mN1vQ5xR9wK2aB6cD4eH8jF",
-    x: 65,
-    y: 180,
-    hop: 2,
-    type: "intermediary",
-    balance: "43.10 SOL",
-    transactions: 63,
-    risk: 59,
-    description: "Connected through a secondary funding relationship.",
-  },
-  {
-    id: "hop-3",
-    label: "Linked wallet 03",
-    address: "6vR2xT8mK4pN9wL1aB5cD7eH3jF",
-    x: 65,
-    y: 390,
-    hop: 2,
-    type: "normal",
-    balance: "8.20 SOL",
-    transactions: 19,
-    risk: 12,
-    description: "Low-risk wallet in the extended transaction network.",
-  },
-  {
-    id: "hop-4",
-    label: "Linked wallet 04",
-    address: "1jF5sL9wK3mN7vQ2xR6pT4aB8cD",
-    x: 695,
-    y: 40,
-    hop: 2,
-    type: "suspicious",
-    balance: "320.90 SOL",
-    transactions: 301,
-    risk: 93,
-    description: "Second-hop wallet linked to Funding source C.",
-  },
-  {
-    id: "hop-5",
-    label: "Linked wallet 05",
-    address: "7eH3jF6sL9wK2xR5mN1vQ4pT8aB",
-    x: 695,
-    y: 180,
-    hop: 2,
-    type: "intermediary",
-    balance: "27.50 SOL",
-    transactions: 34,
-    risk: 52,
-    description: "Wallet with indirect exposure to the target network.",
-  },
-  {
-    id: "hop-6",
-    label: "Linked wallet 06",
-    address: "4cD8eH2jF6sL9wK3mN7vQ1xR5pT",
-    x: 695,
-    y: 390,
-    hop: 2,
-    type: "normal",
-    balance: "5.70 SOL",
-    transactions: 12,
-    risk: 8,
-    description: "No major risk indicators in this demo dataset.",
-  },
-];
-
-const edges: WalletEdge[] = [
-  {
-    from: "hop-1",
-    to: "source-1",
-    amount: "125 SOL",
-    timestamp: "2026-11-25 10:42",
-    signature: "5xKp...9aLm",
-  },
-  {
-    from: "hop-2",
-    to: "source-1",
-    amount: "42 SOL",
-    timestamp: "2026-11-25 11:18",
-    signature: "3nRq...7bTk",
-  },
-  {
-    from: "hop-3",
-    to: "source-2",
-    amount: "8 SOL",
-    timestamp: "2026-11-25 12:04",
-    signature: "8mWp...2cFj",
-  },
-  {
-    from: "source-1",
-    to: "target",
-    amount: "24.5 SOL",
-    timestamp: "2026-11-25 13:25",
-    signature: "2kLs...8dQp",
-  },
-  {
-    from: "source-2",
-    to: "target",
-    amount: "6.2 SOL",
-    timestamp: "2026-11-25 14:10",
-    signature: "7vBt...4nHx",
-  },
-  {
-    from: "source-3",
-    to: "target",
-    amount: "18.8 SOL",
-    timestamp: "2026-11-25 15:32",
-    signature: "9jFr...5mNz",
-  },
-  {
-    from: "source-4",
-    to: "target",
-    amount: "1.5 SOL",
-    timestamp: "2026-11-25 16:45",
-    signature: "4cDw...1pLk",
-  },
-  {
-    from: "hop-4",
-    to: "source-3",
-    amount: "86 SOL",
-    timestamp: "2026-11-25 09:20",
-    signature: "6rVx...3qMn",
-  },
-  {
-    from: "hop-5",
-    to: "source-3",
-    amount: "12 SOL",
-    timestamp: "2026-11-25 09:55",
-    signature: "1bNc...8wTp",
-  },
-  {
-    from: "hop-6",
-    to: "source-4",
-    amount: "2 SOL",
-    timestamp: "2026-11-25 10:15",
-    signature: "5hJm...6xQr",
-  },
-];
-
-const typeStyles: Record<
-  NodeType,
-  { fill: string; stroke: string; text: string }
-> = {
-  target: {
-    fill: "#D2F36B",
-    stroke: "#A7C94D",
-    text: "#20251B",
-  },
-  suspicious: {
-    fill: "#C45E57",
-    stroke: "#A74640",
-    text: "#FFFFFF",
-  },
-  intermediary: {
-    fill: "#D5A34E",
-    stroke: "#B77B31",
-    text: "#20251B",
-  },
-  normal: {
-    fill: "#92998D",
-    stroke: "#747D70",
-    text: "#FFFFFF",
-  },
-};
-
-function shortenAddress(address: string) {
-  return `${address.slice(0, 6)}...${address.slice(-5)}`;
+function shorten(value: string, head = 6, tail = 4): string {
+  if (value.length <= head + tail + 3) return value;
+  return `${value.slice(0, head)}...${value.slice(-tail)}`;
 }
 
-function RiskLabel({ score }: { score: number }) {
-  const color =
-    score >= 70
-      ? "text-danger"
-      : score >= 30
-        ? "text-warning"
-        : "text-success";
+function formatWindow(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)}h`;
+  return `${(seconds / 86400).toFixed(1)}d`;
+}
 
-  return (
-    <span className={`font-data text-sm font-semibold ${color}`}>
-      {score}
-    </span>
-  );
+interface PositionedNode extends GraphNode {
+  x: number;
+  y: number;
+}
+
+function layoutGraphNodes(nodes: GraphNode[]): PositionedNode[] {
+  const cx = 380;
+  const cy = 220;
+
+  const hop0 = nodes.filter((n) => n.hop === 0);
+  const hop1 = nodes.filter((n) => n.hop === 1);
+  const hop2 = nodes.filter((n) => n.hop === 2);
+
+  const positioned: PositionedNode[] = [];
+
+  hop0.forEach((node) => {
+    positioned.push({ ...node, x: cx, y: cy });
+  });
+
+  hop1.forEach((node, idx) => {
+    const angle = (2 * Math.PI * idx) / Math.max(1, hop1.length) - Math.PI / 2;
+    positioned.push({
+      ...node,
+      x: cx + Math.cos(angle) * 125,
+      y: cy + Math.sin(angle) * 105,
+    });
+  });
+
+  hop2.forEach((node, idx) => {
+    const angle =
+      (2 * Math.PI * idx) / Math.max(1, hop2.length) - Math.PI / 2 + 0.25;
+    positioned.push({
+      ...node,
+      x: cx + Math.cos(angle) * 265,
+      y: cy + Math.sin(angle) * 175,
+    });
+  });
+
+  return positioned;
 }
 
 export default function IntelligencePage() {
-  const [selectedId, setSelectedId] = useState("target");
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [selectedEdge, setSelectedEdge] = useState<WalletEdge | null>(null);
-
-  const [depth, setDepth] = useState<NetworkDepth>("2hop");
-  const [suspiciousOnly, setSuspiciousOnly] = useState(false);
-  const [riskFilter, setRiskFilter] = useState<RiskFilter>("all");
-  const [search, setSearch] = useState("");
+  const intel = useIntelligenceGraph("devnet");
   const [zoom, setZoom] = useState(1);
+  const [copiedAddr, setCopiedAddr] = useState(false);
 
-  const selectedNode =
-    nodes.find((node) => node.id === selectedId) ?? nodes[0];
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const idParam = params.get("id") || params.get("address");
+    const netParam = params.get("network");
+    const targetNet: SolanaNetwork | undefined =
+      netParam === "mainnet-beta" || netParam === "devnet"
+        ? netParam
+        : undefined;
 
-  const visibleNodes = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
+    if (idParam) {
+      void intel.loadByIdOrAddress(idParam, targetNet);
+    }
+    // Load initial deep-linked intelligence target once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    return nodes.filter((node) => {
-      const matchesDepth = depth === "2hop" || node.hop <= 1;
+  const relatedByAddress = useMemo(() => {
+    const map = new Map<string, RelatedWalletSummary>();
+    for (const rw of intel.result?.relatedWallets ?? []) {
+      map.set(rw.address, rw);
+    }
+    return map;
+  }, [intel.result]);
 
-      const matchesRisk =
-        riskFilter === "all" ||
-        (riskFilter === "high" && node.risk >= 70) ||
-        (riskFilter === "medium" && node.risk >= 30 && node.risk < 70) ||
-        (riskFilter === "low" && node.risk < 30);
-
-      const matchesSuspicious =
-        !suspiciousOnly ||
-        node.type === "target" ||
-        node.type === "suspicious";
-
-      const matchesSearch =
-        !keyword ||
-        node.label.toLowerCase().includes(keyword) ||
-        node.address.toLowerCase().includes(keyword);
-
-      return (
-        matchesDepth &&
-        matchesRisk &&
-        matchesSuspicious &&
-        matchesSearch
-      );
+  const filteredNodes = useMemo(() => {
+    if (!intel.result) return [];
+    return intel.result.nodes.filter((node) => {
+      if (node.hop === 0) return true;
+      if (intel.hopFilter === "1-hop" && node.hop !== 1) return false;
+      if (intel.hopFilter === "2-hop" && node.hop !== 2) return false;
+      if (intel.riskFilter !== "all" && node.riskLevel !== intel.riskFilter) {
+        return false;
+      }
+      if (intel.clusterFilter !== "all") {
+        const meta = relatedByAddress.get(node.address);
+        if (!meta || meta.clusterId !== intel.clusterFilter) {
+          return false;
+        }
+      }
+      return true;
     });
-  }, [depth, suspiciousOnly, riskFilter, search]);
+  }, [
+    intel.clusterFilter,
+    intel.hopFilter,
+    intel.result,
+    intel.riskFilter,
+    relatedByAddress,
+  ]);
 
-  const visibleIds = useMemo(
-    () => new Set(visibleNodes.map((node) => node.id)),
-    [visibleNodes]
+  const positionedNodes = useMemo(
+    () => layoutGraphNodes(filteredNodes),
+    [filteredNodes],
   );
 
-  const visibleEdges = useMemo(
-    () =>
-      edges.filter(
-        (edge) => visibleIds.has(edge.from) && visibleIds.has(edge.to)
-      ),
-    [visibleIds]
-  );
+  const nodeByAddress = useMemo(() => {
+    const map = new Map<string, PositionedNode>();
+    for (const node of positionedNodes) {
+      map.set(node.address, node);
+    }
+    return map;
+  }, [positionedNodes]);
 
-  const suspiciousCount = nodes.filter(
-    (node) => node.type === "suspicious"
-  ).length;
+  const visibleEdges = useMemo(() => {
+    if (!intel.result) return [];
+    return intel.result.edges.filter(
+      (edge) =>
+        nodeByAddress.has(edge.source) && nodeByAddress.has(edge.target),
+    );
+  }, [intel.result, nodeByAddress]);
 
-  const resetInvestigation = () => {
-    setSelectedId("target");
-    setHoveredId(null);
-    setSelectedEdge(null);
-    setDepth("2hop");
-    setSuspiciousOnly(false);
-    setRiskFilter("all");
-    setSearch("");
-    setZoom(1);
-  };
+  const selectedNode = useMemo(() => {
+    if (!intel.selectedAddress) return positionedNodes[0] ?? null;
+    return (
+      nodeByAddress.get(intel.selectedAddress) ?? positionedNodes[0] ?? null
+    );
+  }, [intel.selectedAddress, nodeByAddress, positionedNodes]);
 
-  const selectNode = (id: string) => {
-    setSelectedId(id);
-    setSelectedEdge(null);
+  const selectedRelatedMeta = selectedNode
+    ? relatedByAddress.get(selectedNode.address) ?? null
+    : null;
+
+  const selectedEdges = useMemo(() => {
+    if (!selectedNode || !intel.result) return [];
+    return intel.result.edges.filter(
+      (e) =>
+        e.source === selectedNode.address || e.target === selectedNode.address,
+    );
+  }, [intel.result, selectedNode]);
+
+  const filteredClusters: CommonFunderCluster[] = useMemo(() => {
+    const clusters = intel.result?.clusterSummary.commonFunders ?? [];
+    if (intel.clusterFilter === "all") return clusters;
+    return clusters.filter((c) => c.clusterId === intel.clusterFilter);
+  }, [intel.clusterFilter, intel.result]);
+
+  const handleCopy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAddr(true);
+      window.setTimeout(() => setCopiedAddr(false), 1600);
+    } catch {
+      // Ignore clipboard errors
+    }
   };
 
   return (
     <div className="w-full min-w-0 space-y-8 overflow-x-clip">
-      {/* Heading */}
-      <section className="flex flex-col justify-between gap-5 xl:flex-row xl:items-end">
-        <div className="min-w-0">
-          <div className="eyebrow mb-3 flex items-center gap-2">
-            <span className="h-1.5 w-1.5 rounded-full bg-danger" />
-            NETWORK ANALYSIS
+      {/* Header */}
+      <section className="border-b border-border pb-7">
+        <p className="eyebrow">INTELLIGENCE / 2-HOP FUNDING GRAPH</p>
+
+        <div className="mt-3 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div className="min-w-0">
+            <h1 className="editorial-title text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
+              Threat{" "}
+              <span className="text-foreground-muted">intelligence.</span>
+            </h1>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-foreground-secondary">
+              Explore live 1-hop (direct) and 2-hop (indirect) funding
+              relationships, common-funder clusters, sybil bursts, and threat
+              labels from <code className="font-mono">/api/intelligence</code>.
+            </p>
           </div>
 
-          <h1 className="editorial-title text-3xl sm:text-4xl">
-            Threat intelligence
-            <span className="text-foreground-faint">.</span>
-          </h1>
-
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-foreground-muted">
-            Investigate wallet relationships, trace suspicious funding sources,
-            and identify potential exposure across transaction networks.
-          </p>
-        </div>
-
-        <span className="flex w-fit shrink-0 items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-xs text-foreground-secondary">
-          <span className="h-1.5 w-1.5 rounded-full bg-success" />
-          Demo dataset
-        </span>
-      </section>
-
-      {/* Metrics */}
-      <section className="grid grid-cols-2 gap-x-6 gap-y-5 border-y border-border py-5 md:grid-cols-4">
-        <div>
-          <p className="text-xs text-foreground-muted">Wallets analyzed</p>
-          <p className="mt-2 font-data text-2xl font-semibold text-foreground">
-            11
-          </p>
-          <p className="mt-1 text-xs text-foreground-faint">
-            Across 2 network hops
-          </p>
-        </div>
-
-        <div>
-          <p className="text-xs text-foreground-muted">Suspicious wallets</p>
-          <p className="mt-2 font-data text-2xl font-semibold text-danger">
-            {suspiciousCount}
-          </p>
-          <p className="mt-1 text-xs text-foreground-faint">
-            Flagged in demo data
-          </p>
-        </div>
-
-        <div>
-          <p className="text-xs text-foreground-muted">Direct connections</p>
-          <p className="mt-2 font-data text-2xl font-semibold text-foreground">
-            4
-          </p>
-          <p className="mt-1 text-xs text-foreground-faint">
-            1-hop relationships
-          </p>
-        </div>
-
-        <div>
-          <p className="text-xs text-foreground-muted">Network risk</p>
-          <p className="mt-2 font-data text-2xl font-semibold text-danger">
-            High
-          </p>
-          <p className="mt-1 text-xs text-foreground-faint">
-            Based on simulated indicators
-          </p>
+          <div className="flex shrink-0 items-center gap-2 text-xs text-foreground-muted">
+            <span className="h-2 w-2 rounded-full bg-success" />
+            LIVE GRAPH API
+          </div>
         </div>
       </section>
 
-      {/* Graph heading and filters */}
-      <section className="min-w-0">
-        <div className="mb-4 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-          <div>
-            <div className="flex items-center gap-2">
-              <Network size={16} className="text-foreground-muted" />
-              <h2 className="text-base font-semibold text-foreground">
-                Wallet relationship graph
-              </h2>
-            </div>
-            <p className="mt-1 text-xs text-foreground-muted">
-              Select a node or connection to inspect transaction relationships.
-            </p>
+      {/* Search & Controls */}
+      <section className="rounded-lg border border-border bg-surface p-5 sm:p-6">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              size={15}
+              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-foreground-muted"
+            />
+            <input
+              value={intel.queryInput}
+              onChange={(e) => {
+                intel.setQueryInput(e.target.value);
+                intel.setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !intel.isLoading) {
+                  void intel.analyzeAddress();
+                }
+              }}
+              placeholder="Enter Solana wallet address or persisted scan UUID..."
+              disabled={intel.isLoading}
+              className="h-11 w-full rounded-md border border-border bg-background pl-10 pr-4 font-mono text-xs text-foreground outline-none placeholder:text-foreground-faint focus:border-foreground disabled:opacity-60"
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-md border border-border bg-surface p-1">
-              <button
-                onClick={() => setDepth("direct")}
-                className={`rounded px-3 py-1.5 text-xs transition-colors ${
-                  depth === "direct"
-                    ? "bg-foreground text-background"
-                    : "text-foreground-muted hover:text-foreground"
-                }`}
-              >
-                Direct
-              </button>
-
-              <button
-                onClick={() => setDepth("2hop")}
-                className={`rounded px-3 py-1.5 text-xs transition-colors ${
-                  depth === "2hop"
-                    ? "bg-foreground text-background"
-                    : "text-foreground-muted hover:text-foreground"
-                }`}
-              >
-                2-hop network
-              </button>
-            </div>
-
             <select
-              value={riskFilter}
-              onChange={(event) =>
-                setRiskFilter(event.target.value as RiskFilter)
+              aria-label="Solana network"
+              value={intel.network}
+              onChange={(e) =>
+                intel.setNetwork(e.target.value as SolanaNetwork)
               }
-              className="h-9 rounded-md border border-border bg-surface px-3 text-xs text-foreground outline-none focus:border-primary"
+              className="h-11 rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-foreground"
             >
-              <option value="all">All risk levels</option>
-              <option value="high">High risk</option>
-              <option value="medium">Medium risk</option>
-              <option value="low">Low risk</option>
+              <option value="devnet">devnet</option>
+              <option value="mainnet-beta">mainnet-beta</option>
             </select>
 
             <button
-              onClick={() => setSuspiciousOnly((value) => !value)}
-              className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs transition-colors ${
-                suspiciousOnly
-                  ? "border-danger/40 bg-danger-muted text-danger"
-                  : "border-border bg-surface text-foreground-secondary hover:bg-surface-hover"
-              }`}
+              type="button"
+              disabled={intel.isLoading}
+              onClick={() => void intel.analyzeAddress()}
+              className="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-strong disabled:opacity-60"
             >
-              <ShieldAlert size={14} />
-              Suspicious only
+              {intel.isLoading ? (
+                <>
+                  <LoaderCircle size={14} className="animate-spin" />
+                  Analyzing...
+                </>
+              ) : (
+                <>
+                  <Network size={14} />
+                  Trace 2-Hop Graph
+                </>
+              )}
             </button>
           </div>
         </div>
 
-        {/* Graph panel */}
-        <div className="overflow-hidden rounded-lg border border-border bg-[#191D19]">
-          {/* Toolbar */}
-          <div className="flex flex-col justify-between gap-3 border-b border-white/10 px-4 py-3 sm:flex-row sm:items-center">
-            <div className="flex items-center gap-2 text-xs text-white/60">
-              <GitBranch size={14} />
-              <span>Funding relationship map</span>
-              <span className="text-white/30">/</span>
-              <span className="font-data text-[#D2F36B]">
-                {visibleNodes.length} nodes
-              </span>
-            </div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            disabled={intel.isLoading}
+            onClick={() => {
+              intel.setQueryInput(SAMPLE_WALLET);
+              void intel.analyzeAddress(SAMPLE_WALLET);
+            }}
+            className="inline-flex items-center gap-1.5 text-xs text-foreground-secondary transition-colors hover:text-foreground"
+          >
+            <Activity size={13} />
+            Try sample address ({shorten(SAMPLE_WALLET)})
+          </button>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-0 flex-1 sm:w-52 sm:flex-none">
-                <Search
-                  size={14}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40"
-                />
-                <input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search wallet..."
-                  className="h-9 w-full rounded border border-white/10 bg-white/5 pl-9 pr-8 text-xs text-white outline-none placeholder:text-white/35 focus:border-[#D2F36B]/60"
-                />
-
-                {search && (
-                  <button
-                    onClick={() => setSearch("")}
-                    aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-white/50 hover:text-white"
-                  >
-                    <X size={14} />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() =>
-                    setZoom((value) => Math.max(0.7, value - 0.1))
-                  }
-                  aria-label="Zoom out"
-                  className="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-white/70 transition-colors hover:bg-white/10"
-                >
-                  <ZoomOut size={15} />
-                </button>
-
-                <span className="w-12 text-center font-data text-xs text-white/60">
-                  {Math.round(zoom * 100)}%
-                </span>
-
-                <button
-                  onClick={() =>
-                    setZoom((value) => Math.min(1.5, value + 0.1))
-                  }
-                  aria-label="Zoom in"
-                  className="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-white/70 transition-colors hover:bg-white/10"
-                >
-                  <ZoomIn size={15} />
-                </button>
-
-                <button
-                  onClick={() => setZoom(1)}
-                  aria-label="Reset zoom"
-                  className="flex h-9 w-9 items-center justify-center rounded border border-white/10 text-white/70 transition-colors hover:bg-white/10"
-                >
-                  <RotateCcw size={14} />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Graph */}
-          <div className="w-full overflow-hidden">
-            <svg
-              viewBox={`${380 - 380 / zoom} ${220 - 220 / zoom} ${760 / zoom} ${440 / zoom}`}
-              className="block h-auto w-full"
-              role="img"
-              aria-label="Wallet relationship graph"
-            >
-              <defs>
-                <pattern
-                  id="graph-grid"
-                  width="28"
-                  height="28"
-                  patternUnits="userSpaceOnUse"
-                >
-                  <circle
-                    cx="1"
-                    cy="1"
-                    r="1"
-                    fill="#FFFFFF"
-                    opacity="0.09"
-                  />
-                </pattern>
-              </defs>
-
-              <rect width="760" height="440" fill="url(#graph-grid)" />
-
-              {/* Hop labels */}
-              <text
-                x="20"
-                y="420"
-                fill="#FFFFFF"
-                opacity="0.35"
-                fontSize="10"
-                letterSpacing="1.5"
-              >
-                HOP 2
-              </text>
-
-              <text
-                x="275"
-                y="420"
-                fill="#FFFFFF"
-                opacity="0.35"
-                fontSize="10"
-                letterSpacing="1.5"
-              >
-                HOP 1
-              </text>
-
-              <text
-                x="370"
-                y="420"
-                fill="#D2F36B"
-                opacity="0.75"
-                fontSize="10"
-                letterSpacing="1.5"
-              >
-                TARGET
-              </text>
-
-              <text
-                x="660"
-                y="420"
-                fill="#FFFFFF"
-                opacity="0.35"
-                fontSize="10"
-                letterSpacing="1.5"
-              >
-                HOP 2
-              </text>
-
-              {/* Edges */}
-              {visibleEdges.map((edge) => {
-                const from = nodes.find((node) => node.id === edge.from)!;
-                const to = nodes.find((node) => node.id === edge.to)!;
-
-                const isSelected =
-                  selectedId === from.id || selectedId === to.id;
-
-                const isActive = selectedEdge === edge;
-
-                return (
-                  <g
-                    key={`${edge.from}-${edge.to}`}
-                    className="cursor-pointer"
-                    onClick={() => {
-                      setSelectedEdge(edge);
-                      setSelectedId(edge.to);
-                    }}
-                  >
-                    <line
-                      x1={from.x}
-                      y1={from.y}
-                      x2={to.x}
-                      y2={to.y}
-                      stroke={
-                        from.type === "suspicious" ||
-                        to.type === "suspicious"
-                          ? "#C45E57"
-                          : "#FFFFFF"
-                      }
-                      strokeWidth={isActive ? 3 : isSelected ? 2 : 1.3}
-                      strokeOpacity={
-                        isActive ? 1 : isSelected ? 0.85 : 0.28
-                      }
-                      strokeDasharray={
-                        from.type === "normal" || to.type === "normal"
-                          ? "4 5"
-                          : "none"
-                      }
-                    />
-
-                    {/* Invisible click target */}
-                    <line
-                      x1={from.x}
-                      y1={from.y}
-                      x2={to.x}
-                      y2={to.y}
-                      stroke="transparent"
-                      strokeWidth="14"
-                    />
-
-                    {isActive && (
-                      <circle
-                        cx={(from.x + to.x) / 2}
-                        cy={(from.y + to.y) / 2}
-                        r="4"
-                        fill="#D2F36B"
-                      />
-                    )}
-                  </g>
-                );
-              })}
-
-              {/* Nodes */}
-              {visibleNodes.map((node) => {
-                const style = typeStyles[node.type];
-                const isSelected = selectedId === node.id;
-                const isHovered = hoveredId === node.id;
-                const radius = node.type === "target" ? 17 : 12;
-
-                const tooltipX = Math.min(
-                  Math.max(node.x - 75, 5),
-                  605
-                );
-                const tooltipY = Math.max(node.y - 78, 5);
-
-                return (
-                  <g
-                    key={node.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Select ${node.label}, risk score ${node.risk}`}
-                    onClick={() => selectNode(node.id)}
-                    onMouseEnter={() => setHoveredId(node.id)}
-                    onMouseLeave={() => setHoveredId(null)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        selectNode(node.id);
-                      }
-                    }}
-                    className="cursor-pointer outline-none"
-                  >
-                    {isSelected && (
-                      <circle
-                        cx={node.x}
-                        cy={node.y}
-                        r={radius + 9}
-                        fill="none"
-                        stroke="#D2F36B"
-                        strokeWidth="1"
-                        strokeOpacity="0.7"
-                        strokeDasharray="3 4"
-                      />
-                    )}
-
-                    <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={radius + 4}
-                      fill={style.fill}
-                      opacity="0.13"
-                    />
-
-                    <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={radius}
-                      fill={style.fill}
-                      stroke={isSelected ? "#FFFFFF" : style.stroke}
-                      strokeWidth={isSelected ? 2.5 : 1.5}
-                    />
-
-                    {node.type === "target" && (
-                      <circle
-                        cx={node.x}
-                        cy={node.y}
-                        r="5"
-                        fill={style.text}
-                      />
-                    )}
-
-                    <text
-                      x={node.x}
-                      y={node.y + radius + 17}
-                      fill={isSelected ? "#D2F36B" : "#FFFFFF"}
-                      fontSize="10"
-                      textAnchor="middle"
-                      opacity={isSelected ? 1 : 0.75}
-                      fontWeight={isSelected ? 600 : 400}
-                    >
-                      {node.label}
-                    </text>
-
-                    {/* Hover tooltip */}
-                    {isHovered && (
-                      <g pointerEvents="none">
-                        <rect
-                          x={tooltipX}
-                          y={tooltipY}
-                          width="150"
-                          height="48"
-                          rx="5"
-                          fill="#30382F"
-                          stroke="#D2F36B"
-                          strokeOpacity="0.5"
-                        />
-
-                        <text
-                          x={tooltipX + 75}
-                          y={tooltipY + 18}
-                          fill="#FFFFFF"
-                          textAnchor="middle"
-                          fontSize="10"
-                          fontWeight="600"
-                        >
-                          {node.label}
-                        </text>
-
-                        <text
-                          x={tooltipX + 75}
-                          y={tooltipY + 35}
-                          fill="#D2F36B"
-                          textAnchor="middle"
-                          fontSize="9"
-                        >
-                          Risk score: {node.risk}/100
-                        </text>
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
-
-              {visibleNodes.length === 0 && (
-                <text
-                  x="380"
-                  y="220"
-                  fill="#FFFFFF"
-                  opacity="0.7"
-                  fontSize="13"
-                  textAnchor="middle"
-                >
-                  No matching wallets found
-                </text>
-              )}
-            </svg>
-          </div>
-
-          {/* Legend */}
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-white/10 px-4 py-3">
-            {[
-              { color: "#D2F36B", label: "Target wallet" },
-              { color: "#C45E57", label: "Suspicious" },
-              { color: "#D5A34E", label: "Intermediary" },
-              { color: "#92998D", label: "Normal" },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="flex items-center gap-2 text-[11px] text-white/60"
-              >
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: item.color }}
-                />
-                {item.label}
-              </div>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={intel.reset}
+            className="inline-flex items-center gap-1.5 text-xs text-foreground-muted transition-colors hover:text-foreground"
+          >
+            <RotateCcw size={13} />
+            Reset graph
+          </button>
         </div>
+
+        {intel.error && (
+          <div className="mt-4 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-muted/30 p-3 text-xs text-danger">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span>{intel.error}</span>
+          </div>
+        )}
       </section>
 
-      {/* Selected transaction */}
-      {selectedEdge && (
-        <section className="rounded-lg border border-primary/40 bg-primary-muted/30 p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="eyebrow mb-2">SELECTED TRANSACTION</div>
-              <p className="text-sm font-semibold text-foreground">
-                Wallet relationship detected
-              </p>
-              <p className="mt-1 text-xs text-foreground-muted">
-                {nodes.find((node) => node.id === selectedEdge.from)?.label}
-                {" → "}
-                {nodes.find((node) => node.id === selectedEdge.to)?.label}
-              </p>
-            </div>
-
-            <button
-              onClick={() => setSelectedEdge(null)}
-              aria-label="Close transaction details"
-              className="text-foreground-muted hover:text-foreground"
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-3">
-            <div>
-              <p className="text-xs text-foreground-muted">Transfer amount</p>
-              <p className="mt-1 font-data text-lg font-semibold text-foreground">
-                {selectedEdge.amount}
-              </p>
-            </div>
-
-            <div>
-              <p className="text-xs text-foreground-muted">Timestamp</p>
-              <p className="mt-1 font-data text-sm text-foreground">
-                {selectedEdge.timestamp}
-              </p>
-            </div>
-
-            <div className="col-span-2 sm:col-span-1">
-              <p className="text-xs text-foreground-muted">Signature</p>
-              <p className="mt-1 font-data text-sm text-foreground">
-                {selectedEdge.signature}
-              </p>
-            </div>
-          </div>
+      {/* Loading State */}
+      {intel.isLoading && (
+        <section className="rounded-lg border border-border bg-surface p-10 text-center">
+          <LoaderCircle
+            size={28}
+            className="mx-auto animate-spin text-foreground"
+          />
+          <p className="mt-4 text-sm font-medium text-foreground">
+            Building 2-hop funding graph
+          </p>
+          <p className="mt-1 text-xs text-foreground-muted">
+            Tracing Hop-1 direct funders, Hop-2 indirect sources, and common
+            funder clusters...
+          </p>
         </section>
       )}
 
-      {/* Wallet details and relationships */}
-      <section className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.8fr)]">
-        <div className="min-w-0 rounded-lg border border-border bg-surface">
-          <div className="flex items-center justify-between border-b border-border px-5 py-4">
-            <div>
-              <div className="eyebrow mb-1">SELECTED ENTITY</div>
-              <h2 className="text-base font-semibold text-foreground">
-                Wallet details
-              </h2>
-            </div>
-            <Wallet size={17} className="text-foreground-muted" />
+      {/* Empty State */}
+      {!intel.isLoading && !intel.result && !intel.error && (
+        <section className="rounded-lg border border-dashed border-border px-5 py-12 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-background-elevated text-foreground-muted">
+            <GitBranch size={20} />
           </div>
+          <p className="mt-4 text-sm font-medium text-foreground">
+            No funding graph loaded
+          </p>
+          <p className="mx-auto mt-2 max-w-md text-xs leading-5 text-foreground-muted">
+            Enter a Solana wallet address or persisted scan UUID above to
+            inspect 1-hop direct funding, 2-hop indirect relationships, and
+            cluster patterns.
+          </p>
+        </section>
+      )}
 
-          <div className="space-y-5 p-5">
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground">
-                  {selectedNode.label}
+      {/* Loaded Result */}
+      {!intel.isLoading && intel.result && (
+        <div className="space-y-6">
+          {/* Top Metrics & Data Source */}
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="font-mono text-[10px] uppercase text-foreground-muted">
+                GRAPH RISK SCORE
+              </p>
+              <div className="mt-2 flex items-baseline justify-between">
+                <span className="font-mono text-3xl font-semibold text-foreground">
+                  {intel.result.graphRiskScore}
+                  <span className="text-sm font-normal text-foreground-muted">
+                    /100
+                  </span>
+                </span>
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${riskBadgeClass[intel.result.graphRiskLevel]}`}
+                >
+                  {intel.result.graphRiskLevel}
+                </span>
+              </div>
+              <p className="mt-2 font-mono text-[10px] text-foreground-muted">
+                T={intel.result.subScores.threatIntelligence} · G=
+                {intel.result.subScores.fundingGraph}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="font-mono text-[10px] uppercase text-foreground-muted">
+                RELATION DEPTH
+              </p>
+              <p className="mt-2 font-mono text-2xl font-semibold text-foreground">
+                {intel.result.relationDepthLabel}
+              </p>
+              <p className="mt-2 text-xs text-foreground-muted">
+                {intel.result.nodes.length} nodes · {intel.result.edges.length}{" "}
+                transfers
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="font-mono text-[10px] uppercase text-foreground-muted">
+                CLUSTERS DETECTED
+              </p>
+              <p className="mt-2 font-mono text-2xl font-semibold text-foreground">
+                {intel.result.clusterIds.length}
+              </p>
+              <p className="mt-2 text-xs text-foreground-muted">
+                {intel.result.clusterSummary.hasSybilPattern
+                  ? "Sybil pattern flagged"
+                  : intel.result.clusterSummary.hasBurnerPassThrough
+                    ? "Burner pass-through flagged"
+                    : "No sybil burst flagged"}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <div className="flex items-center justify-between">
+                <p className="font-mono text-[10px] uppercase text-foreground-muted">
+                  DATA SOURCE
                 </p>
-                <p className="mt-1 break-all font-data text-xs text-foreground-muted">
-                  {selectedNode.address}
-                </p>
+                <Database size={14} className="text-foreground-muted" />
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                    intel.result.dataSource === "live"
+                      ? "bg-success-muted text-success"
+                      : "bg-info-muted text-info"
+                  }`}
+                >
+                  {intel.result.dataSource}
+                </span>
+                <span className="font-mono text-xs text-foreground-secondary">
+                  ({intel.result.availability})
+                </span>
+              </div>
+              <p className="mt-2 truncate font-mono text-[10px] text-foreground-muted">
+                Providers:{" "}
+                {intel.result.providersUsed?.join(", ") || "solana-rpc"}
+              </p>
+            </div>
+          </section>
+
+          {/* Filters */}
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background-elevated px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[10px] uppercase text-foreground-muted">
+                  Hop:
+                </span>
+                {(["all", "1-hop", "2-hop"] as HopFilter[]).map((hop) => (
+                  <button
+                    key={hop}
+                    type="button"
+                    onClick={() => intel.setHopFilter(hop)}
+                    className={`rounded px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                      intel.hopFilter === hop
+                        ? "bg-primary font-semibold text-primary-foreground"
+                        : "bg-surface text-foreground-secondary hover:bg-surface-hover"
+                    }`}
+                  >
+                    {hop === "all"
+                      ? "All Hops"
+                      : hop === "1-hop"
+                        ? "Hop-1 (Direct)"
+                        : "Hop-2 (Indirect)"}
+                  </button>
+                ))}
               </div>
 
-              <span
-                className={`w-fit rounded px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${
-                  selectedNode.type === "suspicious"
-                    ? "bg-danger-muted text-danger"
-                    : selectedNode.type === "intermediary"
-                      ? "bg-warning-muted text-warning"
-                      : selectedNode.type === "target"
-                        ? "bg-primary-muted text-foreground"
-                        : "bg-surface-active text-foreground-secondary"
-                }`}
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[10px] uppercase text-foreground-muted">
+                  Risk:
+                </span>
+                <select
+                  aria-label="Filter by risk level"
+                  value={intel.riskFilter}
+                  onChange={(e) =>
+                    intel.setRiskFilter(e.target.value as RiskFilter)
+                  }
+                  className="h-7 rounded border border-border bg-surface px-2 font-mono text-[11px] text-foreground outline-none"
+                >
+                  <option value="all">All Levels</option>
+                  <option value="critical">Critical</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </div>
+
+              {intel.result.clusterIds.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] uppercase text-foreground-muted">
+                    Cluster:
+                  </span>
+                  <select
+                    aria-label="Filter by cluster"
+                    value={intel.clusterFilter}
+                    onChange={(e) => intel.setClusterFilter(e.target.value)}
+                    className="h-7 rounded border border-border bg-surface px-2 font-mono text-[11px] text-foreground outline-none"
+                  >
+                    <option value="all">All Clusters</option>
+                    {intel.result.clusterIds.map((cid) => (
+                      <option key={cid} value={cid}>
+                        {cid}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
+                className="rounded border border-border bg-surface p-1.5 text-foreground-secondary hover:text-foreground"
               >
-                {selectedNode.type}
+                <ZoomOut size={14} />
+              </button>
+              <span className="font-mono text-[11px] text-foreground-muted">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => setZoom((z) => Math.min(1.6, +(z + 0.15).toFixed(2)))}
+                className="rounded border border-border bg-surface p-1.5 text-foreground-secondary hover:text-foreground"
+              >
+                <ZoomIn size={14} />
+              </button>
+            </div>
+          </section>
+
+          {/* Graph + Selected Wallet Detail */}
+          <section className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(290px,0.95fr)]">
+            {/* SVG Graph */}
+            <div className="overflow-hidden rounded-lg border border-border bg-surface p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                <p className="text-xs font-semibold text-foreground">
+                  2-Hop Funding Relationship Graph
+                </p>
+                <div className="flex flex-wrap items-center gap-4 font-mono text-[10px] text-foreground-muted">
+                  <span className="flex items-center gap-1.5">
+                    <span className="inline-block h-0.5 w-4 bg-foreground-secondary" />
+                    Hop-1 Direct
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="inline-block h-0.5 w-4 border-t border-dashed border-foreground-muted" />
+                    Hop-2 Indirect
+                  </span>
+                </div>
+              </div>
+
+              {positionedNodes.length <= 1 && visibleEdges.length === 0 ? (
+                <div className="py-16 text-center">
+                  <Network
+                    size={24}
+                    className="mx-auto text-foreground-muted"
+                  />
+                  <p className="mt-3 text-xs font-medium text-foreground">
+                    No matching funding edges for current filters
+                  </p>
+                  <p className="mt-1 text-[11px] text-foreground-muted">
+                    {intel.result.availabilityReason ||
+                      "Adjust Hop, Risk, or Cluster filters to view connected wallets."}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <svg
+                    viewBox="0 0 760 440"
+                    className="h-[400px] w-full min-w-[540px]"
+                  >
+                    <g
+                      transform={`translate(380, 220) scale(${zoom}) translate(-380, -220)`}
+                    >
+                      {/* Concentric Hop Rings */}
+                      <circle
+                        cx={380}
+                        cy={220}
+                        r={115}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeOpacity={0.08}
+                        strokeDasharray="4 4"
+                      />
+                      <circle
+                        cx={380}
+                        cy={220}
+                        r={225}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeOpacity={0.06}
+                        strokeDasharray="4 4"
+                      />
+
+                      {/* Edges */}
+                      {visibleEdges.map((edge: GraphEdge) => {
+                        const src = nodeByAddress.get(edge.source);
+                        const dst = nodeByAddress.get(edge.target);
+                        if (!src || !dst) return null;
+                        const isHop2Edge = src.hop === 2 || dst.hop === 2;
+                        const midX = (src.x + dst.x) / 2;
+                        const midY = (src.y + dst.y) / 2;
+
+                        return (
+                          <g key={edge.id}>
+                            <line
+                              x1={src.x}
+                              y1={src.y}
+                              x2={dst.x}
+                              y2={dst.y}
+                              stroke={isHop2Edge ? "#94a3b8" : "#64748b"}
+                              strokeWidth={isHop2Edge ? 1.4 : 2}
+                              strokeDasharray={isHop2Edge ? "5 4" : undefined}
+                              strokeOpacity={0.75}
+                            />
+                            <text
+                              x={midX}
+                              y={midY - 5}
+                              textAnchor="middle"
+                              className="fill-foreground-muted font-mono text-[9px]"
+                            >
+                              {formatLamportsToSol(String(edge.amount))} SOL
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Nodes */}
+                      {positionedNodes.map((node) => {
+                        const isSelected = selectedNode?.id === node.id;
+                        const color =
+                          node.hop === 0
+                            ? "#9AB944"
+                            : riskColorMap[node.riskLevel];
+                        const radius = node.hop === 0 ? 22 : node.hop === 1 ? 16 : 13;
+
+                        return (
+                          <g
+                            key={node.id}
+                            onClick={() => intel.setSelectedAddress(node.address)}
+                            className="cursor-pointer"
+                          >
+                            {isSelected && (
+                              <circle
+                                cx={node.x}
+                                cy={node.y}
+                                r={radius + 6}
+                                fill="none"
+                                stroke={color}
+                                strokeWidth={2}
+                                strokeOpacity={0.5}
+                              />
+                            )}
+                            <circle
+                              cx={node.x}
+                              cy={node.y}
+                              r={radius}
+                              fill={color}
+                              fillOpacity={0.2}
+                              stroke={color}
+                              strokeWidth={2}
+                            />
+                            <text
+                              x={node.x}
+                              y={node.y + 3}
+                              textAnchor="middle"
+                              className="fill-foreground font-mono text-[9px] font-bold"
+                            >
+                              {node.hop === 0 ? "TARGET" : `H${node.hop}`}
+                            </text>
+                            <text
+                              x={node.x}
+                              y={node.y + radius + 13}
+                              textAnchor="middle"
+                              className="fill-foreground-secondary font-mono text-[9px]"
+                            >
+                              {shorten(node.address, 4, 4)}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </g>
+                  </svg>
+                </div>
+              )}
+            </div>
+
+            {/* Selected Wallet Detail */}
+            <aside className="rounded-lg border border-border bg-surface p-5">
+              <div className="flex items-center justify-between border-b border-border pb-3">
+                <div className="flex items-center gap-2">
+                  <Wallet size={16} className="text-foreground-muted" />
+                  <p className="text-sm font-semibold text-foreground">
+                    Wallet Details
+                  </p>
+                </div>
+                {selectedNode && (
+                  <span
+                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${riskBadgeClass[selectedNode.riskLevel]}`}
+                  >
+                    {selectedNode.hop === 0
+                      ? "0-Hop Target"
+                      : selectedNode.hop === 1
+                        ? "1-Hop Direct"
+                        : "2-Hop Indirect"}
+                  </span>
+                )}
+              </div>
+
+              {selectedNode ? (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <p className="font-mono text-[10px] text-foreground-muted">
+                      ADDRESS
+                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="break-all font-mono text-xs text-foreground">
+                        {selectedNode.address}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(selectedNode.address)}
+                        className="shrink-0 text-foreground-muted hover:text-foreground"
+                        aria-label="Copy wallet address"
+                      >
+                        {copiedAddr ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded border border-border bg-background p-3">
+                      <p className="font-mono text-[10px] text-foreground-muted">
+                        RISK SCORE
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-semibold text-foreground">
+                        {selectedNode.riskScore}/100
+                      </p>
+                    </div>
+
+                    <div className="rounded border border-border bg-background p-3">
+                      <p className="font-mono text-[10px] text-foreground-muted">
+                        ROLE
+                      </p>
+                      <p className="mt-1 font-mono text-xs font-medium text-foreground">
+                        {selectedRelatedMeta?.role.replace(/_/g, " ") ??
+                          (selectedNode.hop === 0 ? "target" : "related")}
+                      </p>
+                    </div>
+                  </div>
+
+                  {selectedRelatedMeta && (
+                    <div className="rounded border border-border bg-background-elevated p-3 space-y-1.5 font-mono text-[11px]">
+                      <p className="text-foreground-secondary">
+                        <span className="text-foreground-muted">Total Funded:</span>{" "}
+                        {formatLamportsToSol(
+                          String(selectedRelatedMeta.totalAmountLamports),
+                        )}{" "}
+                        SOL
+                      </p>
+                      <p className="text-foreground-secondary">
+                        <span className="text-foreground-muted">Transfers:</span>{" "}
+                        {selectedRelatedMeta.transferCount}
+                      </p>
+                      <p className="text-foreground-secondary">
+                        <span className="text-foreground-muted">Cluster ID:</span>{" "}
+                        {selectedRelatedMeta.clusterId ?? "None"}
+                      </p>
+                    </div>
+                  )}
+
+                  <div>
+                    <p className="mb-2 font-mono text-[10px] uppercase text-foreground-muted">
+                      CONNECTED TRANSFERS ({selectedEdges.length})
+                    </p>
+                    <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                      {selectedEdges.map((edge) => (
+                        <div
+                          key={edge.id}
+                          className="rounded border border-border bg-background p-2.5 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between font-mono">
+                            <span className="font-semibold text-foreground">
+                              {formatLamportsToSol(String(edge.amount))} SOL
+                            </span>
+                            <a
+                              href={`https://explorer.solana.com/tx/${encodeURIComponent(edge.signature)}?cluster=${intel.network}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-foreground-muted hover:text-foreground"
+                            >
+                              {shorten(edge.signature, 4, 4)}
+                              <ExternalLink size={10} />
+                            </a>
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-foreground-muted">
+                            {shorten(edge.source)} &rarr; {shorten(edge.target)}
+                          </p>
+                        </div>
+                      ))}
+                      {selectedEdges.length === 0 && (
+                        <p className="text-xs text-foreground-muted">
+                          No transfer edges recorded for this node.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-4 text-xs text-foreground-muted">
+                  Click any node in the graph to inspect details.
+                </p>
+              )}
+            </aside>
+          </section>
+
+          {/* Cluster Details */}
+          <section className="rounded-lg border border-border bg-surface p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+              <div className="flex items-center gap-2">
+                <Layers size={17} className="text-foreground-muted" />
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">
+                    Common-Funder Clusters ({filteredClusters.length})
+                  </h2>
+                  <p className="mt-0.5 text-xs text-foreground-muted">
+                    Shared funding sources, recipient counts, and distribution
+                    time windows.
+                  </p>
+                </div>
+              </div>
+
+              <span className="font-mono text-xs text-foreground-muted">
+                Matched threat labels:{" "}
+                {intel.result.clusterSummary.matchedThreatLabelsCount}
               </span>
             </div>
 
-            <p className="text-sm leading-6 text-foreground-secondary">
-              {selectedNode.description}
-            </p>
-
-            <div className="grid grid-cols-2 gap-4 border-y border-border py-4 sm:grid-cols-4">
-              <div>
-                <p className="text-[11px] text-foreground-muted">
-                  Risk score
-                </p>
-                <p className="mt-1">
-                  <RiskLabel score={selectedNode.risk} />
-                  <span className="ml-1 text-xs text-foreground-faint">
-                    / 100
-                  </span>
+            {filteredClusters.length === 0 ? (
+              <div className="py-8 text-center">
+                <ShieldCheck size={22} className="mx-auto text-success" />
+                <p className="mt-2 text-xs font-medium text-foreground">
+                  No common-funder clusters detected
                 </p>
               </div>
+            ) : (
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                {filteredClusters.map((cluster) => (
+                  <div
+                    key={cluster.clusterId}
+                    className="rounded-md border border-border bg-background p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {cluster.clusterId}
+                      </span>
+                      <span className="rounded bg-warning-muted px-2 py-0.5 font-mono text-[10px] font-semibold text-warning">
+                        HOP-{cluster.funderHop}{" "}
+                        {cluster.funderHop === 1 ? "DIRECT" : "INDIRECT"}
+                      </span>
+                    </div>
 
-              <div>
-                <p className="text-[11px] text-foreground-muted">Balance</p>
-                <p className="mt-1 font-data text-sm font-medium text-foreground">
-                  {selectedNode.balance}
-                </p>
+                    <p className="mt-2 break-all font-mono text-[11px] text-foreground-secondary">
+                      Funder: {cluster.funderAddress}
+                    </p>
+
+                    <div className="mt-3 grid grid-cols-3 gap-2 rounded bg-background-elevated p-2.5 font-mono text-[11px]">
+                      <div>
+                        <p className="text-[9px] text-foreground-muted">
+                          RECIPIENTS
+                        </p>
+                        <p className="mt-0.5 font-semibold text-foreground">
+                          {cluster.fundedWallets.length}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-foreground-muted">
+                          VOLUME
+                        </p>
+                        <p className="mt-0.5 font-semibold text-foreground">
+                          {formatLamportsToSol(
+                            String(cluster.totalAmountLamports),
+                          )}{" "}
+                          SOL
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-foreground-muted">
+                          WINDOW
+                        </p>
+                        <p className="mt-0.5 font-semibold text-foreground">
+                          {formatWindow(cluster.windowSeconds)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <p className="mt-3 text-xs leading-5 text-foreground-secondary">
+                      {cluster.reason}
+                    </p>
+                  </div>
+                ))}
               </div>
+            )}
+          </section>
 
-              <div>
-                <p className="text-[11px] text-foreground-muted">
-                  Transactions
-                </p>
-                <p className="mt-1 font-data text-sm font-medium text-foreground">
-                  {selectedNode.transactions}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-[11px] text-foreground-muted">
-                  Network hop
-                </p>
-                <p className="mt-1 font-data text-sm font-medium text-foreground">
-                  {selectedNode.hop === 0 ? "Target" : selectedNode.hop}
-                </p>
+          {/* Intelligence Findings */}
+          <section className="rounded-lg border border-border bg-surface p-5 sm:p-6">
+            <div className="flex items-center justify-between border-b border-border pb-4">
+              <div className="flex items-center gap-2">
+                <ShieldAlert size={17} className="text-foreground-muted" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  Intelligence Findings ({intel.result.findings.length})
+                </h2>
               </div>
             </div>
 
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs text-foreground-muted">
-                  Risk assessment
-                </span>
-                <span className="font-data text-xs text-foreground">
-                  {selectedNode.risk}%
-                </span>
-              </div>
-
-              <div className="h-1.5 overflow-hidden rounded-full bg-surface-active">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    selectedNode.risk >= 70
-                      ? "bg-danger"
-                      : selectedNode.risk >= 30
-                        ? "bg-warning"
-                        : "bg-success"
-                  }`}
-                  style={{ width: `${selectedNode.risk}%` }}
-                />
-              </div>
+            <div className="mt-4 space-y-3">
+              {intel.result.findings.length === 0 ? (
+                <p className="py-4 text-center text-xs text-foreground-muted">
+                  No intelligence findings returned for this target.
+                </p>
+              ) : (
+                intel.result.findings.map((finding) => (
+                  <div
+                    key={finding.id}
+                    className="rounded-md border border-border bg-background p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {finding.type.replace(/_/g, " ").toUpperCase()}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] text-foreground-muted">
+                          {finding.confidence}% confidence
+                        </span>
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${riskBadgeClass[finding.severity]}`}
+                        >
+                          {finding.severity}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-xs leading-5 text-foreground-secondary">
+                      {finding.description}
+                    </p>
+                    <p className="mt-2 font-mono text-[10px] text-foreground-muted">
+                      Source: {finding.source}
+                      {finding.signature
+                        ? ` · Sig: ${shorten(finding.signature)}`
+                        : ""}
+                    </p>
+                  </div>
+                ))
+              )}
             </div>
-          </div>
+          </section>
         </div>
-
-        {/* Relationship summary */}
-        <div className="min-w-0 rounded-lg border border-border bg-surface">
-          <div className="border-b border-border px-5 py-4">
-            <div className="eyebrow mb-1">NETWORK EXPOSURE</div>
-            <h2 className="text-base font-semibold text-foreground">
-              Relationship summary
-            </h2>
-          </div>
-
-          <div className="space-y-4 p-5">
-            <div className="flex items-start gap-3">
-              <div className="rounded-md bg-danger-muted p-2 text-danger">
-                <ArrowDownLeft size={16} />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-foreground">
-                  Incoming funding
-                </p>
-                <p className="mt-1 text-xs leading-5 text-foreground-muted">
-                  {selectedNode.hop === 0
-                    ? "4 direct funding relationships identified in this demo."
-                    : "Funding relationship observed within the simulated network."}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-3">
-              <div className="rounded-md bg-info-muted p-2 text-info">
-                <ArrowUpRight size={16} />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-foreground">
-                  Network connections
-                </p>
-                <p className="mt-1 text-xs leading-5 text-foreground-muted">
-                  {selectedNode.hop === 0
-                    ? "6 second-hop wallets are included in the extended network."
-                    : `This wallet is positioned at hop ${selectedNode.hop} from the target.`}
-                </p>
-              </div>
-            </div>
-
-            <div className="border-t border-border pt-4">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-foreground-muted">
-                  Selected wallet
-                </span>
-                <span className="font-data text-xs text-foreground">
-                  {shortenAddress(selectedNode.address)}
-                </span>
-              </div>
-
-              <button
-                onClick={resetInvestigation}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-md border border-border px-3 py-2.5 text-xs font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground"
-              >
-                Reset investigation
-                <ChevronRight size={14} />
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Notice */}
-      <section className="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning-muted/40 p-4">
-        <AlertTriangle size={17} className="mt-0.5 shrink-0 text-warning" />
-        <div>
-          <p className="text-xs font-semibold text-foreground">
-            Simulated intelligence data
-          </p>
-          <p className="mt-1 text-xs leading-5 text-foreground-secondary">
-            Wallet relationships, balances, risk scores, and transaction
-            indicators on this page are demonstration data. They do not
-            represent verified on-chain activity or a live threat assessment.
-          </p>
-        </div>
-      </section>
+      )}
     </div>
   );
 }
