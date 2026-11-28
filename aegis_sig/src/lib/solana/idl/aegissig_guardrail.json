@@ -1,0 +1,906 @@
+{
+  "address": "14RMNyr6wBa49gM2Vtw4vC3kRFuTxSKCE2ph923VkpuF",
+  "metadata": {
+    "name": "aegissig_guardrail",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Created with Anchor"
+  },
+  "instructions": [
+    {
+      "name": "deposit",
+      "discriminator": [
+        242,
+        35,
+        198,
+        137,
+        82,
+        225,
+        242,
+        182
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "custody",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  115,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "execute_guarded_transaction",
+      "discriminator": [
+        9,
+        193,
+        19,
+        102,
+        118,
+        52,
+        251,
+        55
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          },
+          "relations": [
+            "risk_config",
+            "risk_assessment"
+          ]
+        },
+        {
+          "name": "risk_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "risk_assessment",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  97,
+                  115,
+                  115,
+                  101,
+                  115,
+                  115,
+                  109,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "custody",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  115,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "recipient",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "recipient",
+          "type": "pubkey"
+        },
+        {
+          "name": "amount_lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_vault",
+      "discriminator": [
+        48,
+        191,
+        163,
+        44,
+        71,
+        129,
+        63,
+        164
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "risk_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "risk_assessment",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  97,
+                  115,
+                  115,
+                  101,
+                  115,
+                  115,
+                  109,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "custody",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  115,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "spend_limit_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "window_seconds",
+          "type": "i64"
+        },
+        {
+          "name": "authorized_verifier",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "update_risk_config",
+      "discriminator": [
+        163,
+        37,
+        159,
+        76,
+        228,
+        223,
+        170,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          },
+          "relations": [
+            "risk_config"
+          ]
+        },
+        {
+          "name": "risk_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "new_authorized_verifier",
+          "type": "pubkey"
+        },
+        {
+          "name": "new_max_risk_score",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "update_spend_limit",
+      "discriminator": [
+        131,
+        196,
+        230,
+        33,
+        32,
+        33,
+        197,
+        250
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "new_spend_limit_lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "verify_risk_score",
+      "discriminator": [
+        253,
+        42,
+        109,
+        253,
+        53,
+        229,
+        86,
+        150
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.authority",
+                "account": "VaultState"
+              }
+            ]
+          },
+          "relations": [
+            "risk_config",
+            "risk_assessment"
+          ]
+        },
+        {
+          "name": "risk_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "risk_assessment",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  115,
+                  107,
+                  95,
+                  97,
+                  115,
+                  115,
+                  101,
+                  115,
+                  115,
+                  109,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "recipient",
+          "type": "pubkey"
+        },
+        {
+          "name": "amount_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "risk_score",
+          "type": "u8"
+        },
+        {
+          "name": "valid_until",
+          "type": "i64"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "RiskAssessment",
+      "discriminator": [
+        122,
+        246,
+        128,
+        154,
+        156,
+        207,
+        108,
+        46
+      ]
+    },
+    {
+      "name": "RiskConfig",
+      "discriminator": [
+        201,
+        119,
+        245,
+        244,
+        40,
+        27,
+        0,
+        31
+      ]
+    },
+    {
+      "name": "VaultState",
+      "discriminator": [
+        228,
+        196,
+        82,
+        165,
+        98,
+        210,
+        235,
+        152
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Unauthorized",
+      "msg": "Unauthorized authority"
+    },
+    {
+      "code": 6001,
+      "name": "UnauthorizedVerifier",
+      "msg": "Unauthorized risk verifier"
+    },
+    {
+      "code": 6002,
+      "name": "InvalidRiskScore",
+      "msg": "Invalid risk score"
+    },
+    {
+      "code": 6003,
+      "name": "RiskScoreTooHigh",
+      "msg": "Risk score exceeds configured threshold"
+    },
+    {
+      "code": 6004,
+      "name": "SpendLimitExceeded",
+      "msg": "Transaction exceeds spend limit"
+    },
+    {
+      "code": 6005,
+      "name": "InvalidSpendingWindow",
+      "msg": "Invalid spending window"
+    },
+    {
+      "code": 6006,
+      "name": "InvalidAmount",
+      "msg": "Invalid transaction amount"
+    },
+    {
+      "code": 6007,
+      "name": "AssessmentExpired",
+      "msg": "Risk assessment has expired"
+    },
+    {
+      "code": 6008,
+      "name": "AssessmentAlreadyConsumed",
+      "msg": "Risk assessment has already been consumed"
+    },
+    {
+      "code": 6009,
+      "name": "AssessmentMismatch",
+      "msg": "Risk assessment does not match transaction"
+    },
+    {
+      "code": 6010,
+      "name": "InvalidNonce",
+      "msg": "Invalid transaction nonce"
+    },
+    {
+      "code": 6011,
+      "name": "ArithmeticOverflow",
+      "msg": "Arithmetic overflow"
+    },
+    {
+      "code": 6012,
+      "name": "InvalidConfiguration",
+      "msg": "Invalid account configuration"
+    },
+    {
+      "code": 6013,
+      "name": "InsufficientVaultBalance",
+      "msg": "Insufficient vault balance"
+    },
+    {
+      "code": 6014,
+      "name": "AssessmentTtlTooLong",
+      "msg": "Risk assessment TTL exceeds maximum allowed duration"
+    },
+    {
+      "code": 6015,
+      "name": "MissingEd25519Instruction",
+      "msg": "Ed25519 verification instruction is missing"
+    },
+    {
+      "code": 6016,
+      "name": "InvalidEd25519Instruction",
+      "msg": "Invalid Ed25519 verification instruction"
+    },
+    {
+      "code": 6017,
+      "name": "InvalidRiskAssessmentSignature",
+      "msg": "Risk assessment signature or payload is invalid"
+    }
+  ],
+  "types": [
+    {
+      "name": "RiskAssessment",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "risk_score",
+            "type": "u8"
+          },
+          {
+            "name": "nonce",
+            "type": "u64"
+          },
+          {
+            "name": "valid_until",
+            "type": "i64"
+          },
+          {
+            "name": "consumed",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RiskConfig",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "authorized_verifier",
+            "type": "pubkey"
+          },
+          {
+            "name": "max_risk_score",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VaultState",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "custody_bump",
+            "type": "u8"
+          },
+          {
+            "name": "spend_limit_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "spent_in_window_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "window_started_at",
+            "type": "i64"
+          },
+          {
+            "name": "window_seconds",
+            "type": "i64"
+          },
+          {
+            "name": "next_nonce",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ],
+  "constants": [
+    {
+      "name": "RISK_ASSESSMENT_SEED",
+      "type": "bytes",
+      "value": "[114, 105, 115, 107, 95, 97, 115, 115, 101, 115, 115, 109, 101, 110, 116]"
+    },
+    {
+      "name": "RISK_CONFIG_SEED",
+      "type": "bytes",
+      "value": "[114, 105, 115, 107, 95, 99, 111, 110, 102, 105, 103]"
+    },
+    {
+      "name": "VAULT_SEED",
+      "type": "bytes",
+      "value": "[118, 97, 117, 108, 116]"
+    },
+    {
+      "name": "VAULT_SOL_SEED",
+      "type": "bytes",
+      "value": "[118, 97, 117, 108, 116, 95, 115, 111, 108]"
+    }
+  ]
+}

@@ -8,10 +8,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   Activity,
-  Wallet,
   ArrowRight,
-  ArrowUpRight,
-  ArrowDownRight,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -20,93 +17,81 @@ import {
   LoaderCircle,
   Network,
   Fingerprint,
-  ExternalLink,
   Info,
 } from "lucide-react";
 
+import type {
+  RiskFinding,
+  RiskLevel,
+  WalletRiskAssessment,
+} from "@/types/common.types";
+
 type ScanType = "wallet" | "transaction";
 
-const sampleAddress = "7xKp9mQ2vR4nW8aL3sT6yH5jF1bD9eC2";
-
-const findings = [
-  {
-    id: "F-001",
-    severity: "Critical",
-    title: "Suspicious funding cluster detected",
-    category: "Wallet relationship",
-    description:
-      "The analyzed wallet has a funding relationship with a potentially suspicious address.",
-    evidence: [
-      "Funding relationship detected within 2 transaction hops.",
-      "Source wallet appears in the simulated threat intelligence dataset.",
-      "Further verification is recommended before signing.",
-    ],
-  },
-  {
-    id: "F-002",
-    severity: "High",
-    title: "Unrestricted token approval",
-    category: "Token approval",
-    description:
-      "An approval instruction may grant a spender access to a large token allowance.",
-    evidence: [
-      "Approval instruction detected in the simulated transaction.",
-      "Spender authorization requires additional review.",
-      "Consider limiting the approval amount.",
-    ],
-  },
-  {
-    id: "F-003",
-    severity: "Medium",
-    title: "Unverified wallet interaction",
-    category: "Wallet intelligence",
-    description:
-      "An associated wallet has insufficient reputation information.",
-    evidence: [
-      "No verified reputation record in the demo dataset.",
-      "Interaction history is incomplete.",
-    ],
-  },
-];
-
-const severityStyles: Record<string, string> = {
-  Critical: "bg-danger-muted text-danger",
-  High: "bg-warning-muted text-warning",
-  Medium: "bg-info-muted text-info",
-  Low: "bg-success-muted text-success",
+type ScannerApiResponse = {
+  success: boolean;
+  data: WalletRiskAssessment | null;
+  error: string | null;
+  message?: string;
 };
 
-function SeverityBadge({ severity }: { severity: string }) {
+const sampleAddress = "4ctAq8ee8qXHd8wx2K7gwZw43Jnm3eFbptcotWb4WiA3";
+
+const severityStyles: Record<RiskLevel, string> = {
+  critical: "bg-danger-muted text-danger",
+  high: "bg-warning-muted text-warning",
+  medium: "bg-info-muted text-info",
+  low: "bg-success-muted text-success",
+};
+
+function formatLabel(value: string): string {
+  return value
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function getFindingTitle(type: RiskFinding["type"]): string {
+  const titles: Record<RiskFinding["type"], string> = {
+    direct_funding: "Direct funding exposure",
+    indirect_funding: "Indirect funding exposure",
+    malicious_approval: "Potentially malicious approval",
+    threat_intelligence: "Threat intelligence match",
+    behavioral_anomaly: "Behavioral anomaly detected",
+  };
+
+  return titles[type] ?? formatLabel(type);
+}
+
+function SeverityBadge({ severity }: { severity: RiskLevel }) {
   return (
     <span
       className={`rounded px-2 py-1 font-mono text-[10px] ${severityStyles[severity]}`}
     >
-      {severity}
+      {formatLabel(severity)}
     </span>
   );
 }
 
-function RiskScore({ score }: { score: number }) {
-  const level =
-    score >= 80 ? "Critical" : score >= 60 ? "High" : score >= 30 ? "Moderate" : "Low";
+function RiskScore({
+  score,
+  level,
+}: {
+  score: number;
+  level: RiskLevel;
+}) {
+  const color = {
+    low: "text-success",
+    medium: "text-info",
+    high: "text-warning",
+    critical: "text-danger",
+  }[level];
 
-  const color =
-    score >= 80
-      ? "text-danger"
-      : score >= 60
-        ? "text-warning"
-        : score >= 30
-          ? "text-info"
-          : "text-success";
-
-  const barColor =
-    score >= 80
-      ? "bg-danger"
-      : score >= 60
-        ? "bg-warning"
-        : score >= 30
-          ? "bg-info"
-          : "bg-success";
+  const barColor = {
+    low: "bg-success",
+    medium: "bg-info",
+    high: "bg-warning",
+    critical: "bg-danger",
+  }[level];
 
   return (
     <div>
@@ -115,10 +100,12 @@ function RiskScore({ score }: { score: number }) {
           <p className="font-mono text-[10px] tracking-wider text-foreground-muted">
             OVERALL RISK SCORE
           </p>
+
           <div className="mt-2 flex items-baseline gap-2">
             <span className={`font-mono text-5xl font-medium ${color}`}>
               {score}
             </span>
+
             <span className="font-mono text-sm text-foreground-muted">
               / 100
             </span>
@@ -126,14 +113,14 @@ function RiskScore({ score }: { score: number }) {
         </div>
 
         <span className={`mb-2 font-mono text-xs font-medium ${color}`}>
-          {level} risk
+          {formatLabel(level)} risk
         </span>
       </div>
 
       <div className="mt-5 h-2 overflow-hidden rounded-full bg-border">
         <div
           className={`h-full rounded-full transition-all duration-700 ${barColor}`}
-          style={{ width: `${score}%` }}
+          style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
         />
       </div>
 
@@ -147,11 +134,7 @@ function RiskScore({ score }: { score: number }) {
   );
 }
 
-function FindingItem({
-  finding,
-}: {
-  finding: (typeof findings)[number];
-}) {
+function FindingItem({ finding }: { finding: RiskFinding }) {
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -165,26 +148,30 @@ function FindingItem({
         <div className="flex min-w-0 items-start gap-3 px-1">
           <div
             className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
-              finding.severity === "Critical"
+              finding.severity === "critical"
                 ? "bg-danger"
-                : finding.severity === "High"
+                : finding.severity === "high"
                   ? "bg-warning"
-                  : "bg-info"
+                  : finding.severity === "medium"
+                    ? "bg-info"
+                    : "bg-success"
             }`}
           />
 
           <div className="min-w-0">
             <p className="text-sm font-medium text-foreground">
-              {finding.title}
+              {getFindingTitle(finding.type)}
             </p>
+
             <p className="mt-1 text-xs text-foreground-muted">
-              {finding.category}
+              {formatLabel(finding.type)}
             </p>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
           <SeverityBadge severity={finding.severity} />
+
           {expanded ? (
             <ChevronUp size={16} className="text-foreground-muted" />
           ) : (
@@ -204,16 +191,35 @@ function FindingItem({
               EVIDENCE DETAILS
             </p>
 
-            <ul className="space-y-2">
-              {finding.evidence.map((item, index) => (
-                <li
-                  key={index}
-                  className="flex items-start gap-2 text-xs leading-5 text-foreground-secondary"
-                >
-                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-primary" />
-                  {item}
+            <ul className="space-y-3">
+              <li>
+                <p className="text-[10px] text-foreground-muted">
+                  CONFIDENCE
+                </p>
+                <p className="mt-1 text-xs text-foreground-secondary">
+                  {finding.confidence}%
+                </p>
+              </li>
+
+              <li>
+                <p className="text-[10px] text-foreground-muted">
+                  DATA SOURCE
+                </p>
+                <p className="mt-1 break-all text-xs text-foreground-secondary">
+                  {finding.source}
+                </p>
+              </li>
+
+              {finding.signature && (
+                <li>
+                  <p className="text-[10px] text-foreground-muted">
+                    TRANSACTION SIGNATURE
+                  </p>
+                  <p className="mt-1 break-all font-mono text-xs text-foreground-secondary">
+                    {finding.signature}
+                  </p>
                 </li>
-              ))}
+              )}
             </ul>
           </div>
         </div>
@@ -230,39 +236,86 @@ export default function ScannerPage() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 
-  const handleAnalyze = () => {
-    if (!address.trim()) {
-      setError("Please enter a wallet address or transaction signature.");
+  const [assessment, setAssessment] =
+    useState<WalletRiskAssessment | null>(null);
+
+  const handleAnalyze = async () => {
+    const targetAddress = address.trim();
+
+    if (scanType !== "wallet") {
+      setError(
+        "Transaction signature scanning is not available yet. Use wallet inspection for now."
+      );
       return;
     }
 
-    if (address.trim().length < 10) {
-      setError("The input appears too short. Please check the address.");
+    if (!targetAddress) {
+      setError("Please enter a wallet address.");
+      return;
+    }
+
+    if (targetAddress.length < 32 || targetAddress.length > 44) {
+      setError("Please enter a valid Solana wallet address.");
       return;
     }
 
     setError("");
     setHasResult(false);
+    setAssessment(null);
     setIsAnalyzing(true);
 
-    window.setTimeout(() => {
-      setIsAnalyzing(false);
+    try {
+      const response = await fetch("/api/scanner", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          mode: "wallet",
+          walletAddress: targetAddress,
+        }),
+      });
+
+      const result: ScannerApiResponse = await response.json();
+
+      if (!response.ok || !result.success || !result.data) {
+        throw new Error(
+          result.error ||
+            result.message ||
+            `Risk analysis failed (${response.status}).`
+        );
+      }
+
+      setAssessment(result.data);
       setHasResult(true);
-    }, 1400);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to analyze wallet. Please try again."
+      );
+    } finally {
+      setIsAnalyzing(false);
+    }
   };
 
   const handleReset = () => {
     setAddress("");
     setHasResult(false);
+    setAssessment(null);
     setIsAnalyzing(false);
     setError("");
+    setCopied(false);
   };
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(address);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+
+      window.setTimeout(() => {
+        setCopied(false);
+      }, 1800);
     } catch {
       setError("Unable to copy address. Please copy it manually.");
     }
@@ -272,8 +325,14 @@ export default function ScannerPage() {
     setAddress(sampleAddress);
     setScanType("wallet");
     setHasResult(false);
+    setAssessment(null);
     setError("");
   };
+
+  const criticalCount =
+    assessment?.findings.filter(
+      (finding) => finding.severity === "critical"
+    ).length ?? 0;
 
   return (
     <div className="w-full min-w-0 space-y-10 overflow-x-clip">
@@ -296,7 +355,7 @@ export default function ScannerPage() {
 
           <div className="flex shrink-0 items-center gap-2 text-xs text-foreground-muted">
             <span className="h-2 w-2 rounded-full bg-success" />
-            SCANNER PREVIEW
+            LIVE API
           </div>
         </div>
       </section>
@@ -309,6 +368,7 @@ export default function ScannerPage() {
               <p className="text-sm font-semibold text-foreground">
                 New security analysis
               </p>
+
               <p className="mt-1 text-xs text-foreground-muted">
                 Enter an address to begin inspection
               </p>
@@ -319,24 +379,31 @@ export default function ScannerPage() {
 
           {/* Scan type */}
           <div className="mt-6 flex gap-2 border-b border-border">
-            {(["wallet", "transaction"] as const).map((type) => (
-              <button
-                key={type}
-                type="button"
-                onClick={() => {
-                  setScanType(type);
-                  setHasResult(false);
-                  setError("");
-                }}
-                className={`border-b-2 px-4 py-3 text-xs font-medium capitalize transition-colors ${
-                  scanType === type
-                    ? "border-foreground text-foreground"
-                    : "border-transparent text-foreground-muted hover:text-foreground"
-                }`}
-              >
-                {type === "wallet" ? "Wallet address" : "Transaction signature"}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setScanType("wallet");
+                setHasResult(false);
+                setAssessment(null);
+                setError("");
+              }}
+              className={`border-b-2 px-4 py-3 text-xs font-medium capitalize transition-colors ${
+                scanType === "wallet"
+                  ? "border-foreground text-foreground"
+                  : "border-transparent text-foreground-muted hover:text-foreground"
+              }`}
+            >
+              Wallet address
+            </button>
+
+            <button
+              type="button"
+              disabled
+              title="Transaction scanning is coming soon"
+              className="cursor-not-allowed border-b-2 border-transparent px-4 py-3 text-xs font-medium text-foreground-muted opacity-40"
+            >
+              Transaction (coming soon)
+            </button>
           </div>
 
           {/* Input */}
@@ -345,7 +412,7 @@ export default function ScannerPage() {
               htmlFor="scanner-address"
               className="mb-2 block font-mono text-[10px] tracking-wider text-foreground-muted"
             >
-              {scanType === "wallet" ? "WALLET ADDRESS" : "TRANSACTION SIGNATURE"}
+              WALLET ADDRESS
             </label>
 
             <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
@@ -357,16 +424,16 @@ export default function ScannerPage() {
                     setAddress(event.target.value);
                     setError("");
                     setHasResult(false);
+                    setAssessment(null);
                   }}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") handleAnalyze();
+                    if (event.key === "Enter" && !isAnalyzing) {
+                      handleAnalyze();
+                    }
                   }}
-                  placeholder={
-                    scanType === "wallet"
-                      ? "Paste Solana wallet address..."
-                      : "Paste transaction signature..."
-                  }
-                  className="h-12 w-full min-w-0 rounded-md border border-border bg-background px-4 pr-10 font-mono text-xs text-foreground outline-none transition-colors placeholder:text-foreground-faint focus:border-foreground"
+                  placeholder="Paste Solana wallet address..."
+                  disabled={isAnalyzing}
+                  className="h-12 w-full min-w-0 rounded-md border border-border bg-background px-4 pr-10 font-mono text-xs text-foreground outline-none transition-colors placeholder:text-foreground-faint focus:border-foreground disabled:opacity-60"
                 />
 
                 {address && (
@@ -413,7 +480,8 @@ export default function ScannerPage() {
             <button
               type="button"
               onClick={loadSample}
-              className="flex items-center gap-2 text-xs text-foreground-secondary transition-colors hover:text-foreground"
+              disabled={isAnalyzing}
+              className="flex items-center gap-2 text-xs text-foreground-secondary transition-colors hover:text-foreground disabled:opacity-50"
             >
               <Activity size={13} />
               Try sample address
@@ -443,11 +511,16 @@ export default function ScannerPage() {
 
             <div className="mt-4 space-y-4">
               <div className="flex items-start gap-3">
-                <Network size={16} className="mt-0.5 shrink-0 text-foreground-muted" />
+                <Network
+                  size={16}
+                  className="mt-0.5 shrink-0 text-foreground-muted"
+                />
+
                 <div>
                   <p className="text-xs font-medium text-foreground">
                     Funding relationships
                   </p>
+
                   <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
                     Suspicious wallet connections across a 2-hop graph.
                   </p>
@@ -455,11 +528,16 @@ export default function ScannerPage() {
               </div>
 
               <div className="flex items-start gap-3">
-                <Fingerprint size={16} className="mt-0.5 shrink-0 text-foreground-muted" />
+                <Fingerprint
+                  size={16}
+                  className="mt-0.5 shrink-0 text-foreground-muted"
+                />
+
                 <div>
                   <p className="text-xs font-medium text-foreground">
                     Token approvals
                   </p>
+
                   <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
                     Potentially dangerous spender permissions and allowances.
                   </p>
@@ -467,11 +545,16 @@ export default function ScannerPage() {
               </div>
 
               <div className="flex items-start gap-3">
-                <ShieldAlert size={16} className="mt-0.5 shrink-0 text-foreground-muted" />
+                <ShieldAlert
+                  size={16}
+                  className="mt-0.5 shrink-0 text-foreground-muted"
+                />
+
                 <div>
                   <p className="text-xs font-medium text-foreground">
                     Risk assessment
                   </p>
+
                   <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
                     Combined indicators to produce an overall risk score.
                   </p>
@@ -481,10 +564,14 @@ export default function ScannerPage() {
           </div>
 
           <div className="mt-6 flex items-start gap-2 border-t border-border pt-4">
-            <Info size={13} className="mt-0.5 shrink-0 text-foreground-muted" />
+            <Info
+              size={13}
+              className="mt-0.5 shrink-0 text-foreground-muted"
+            />
+
             <p className="text-[10px] leading-5 text-foreground-muted">
-              Current scanner uses simulated results. Live Solana analysis is
-              not connected.
+              Risk assessments are generated by the AegisSig backend. Individual
+              signal availability is reflected in the returned findings.
             </p>
           </div>
         </div>
@@ -497,12 +584,15 @@ export default function ScannerPage() {
             size={28}
             className="mx-auto animate-spin text-foreground"
           />
+
           <p className="mt-4 text-sm font-medium text-foreground">
             Analyzing security signals
           </p>
+
           <p className="mt-2 text-xs text-foreground-muted">
-            Processing simulated wallet relationships and approval data...
+            Processing wallet activity and risk indicators...
           </p>
+
           <div className="mx-auto mt-5 h-1 w-full max-w-xs overflow-hidden rounded-full bg-border">
             <div className="h-full w-2/3 animate-pulse rounded-full bg-primary" />
           </div>
@@ -510,11 +600,12 @@ export default function ScannerPage() {
       )}
 
       {/* Analysis results */}
-      {hasResult && !isAnalyzing && (
+      {hasResult && !isAnalyzing && assessment && (
         <section className="min-w-0 space-y-6">
           <div className="flex flex-col justify-between gap-3 border-b border-border pb-4 sm:flex-row sm:items-center">
             <div>
-              <p className="eyebrow">ANALYSIS REPORT / DEMO-001</p>
+              <p className="eyebrow">ANALYSIS REPORT / {assessment.id}</p>
+
               <h2 className="mt-2 text-xl font-semibold text-foreground">
                 Scan results
               </h2>
@@ -529,7 +620,10 @@ export default function ScannerPage() {
           {/* Result summary */}
           <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
             <div className="rounded-lg border border-border bg-surface p-5 sm:p-6">
-              <RiskScore score={87} />
+              <RiskScore
+                score={assessment.score}
+                level={assessment.level}
+              />
 
               <div className="mt-6 border-t border-border pt-5">
                 <p className="font-mono text-[9px] tracking-wider text-foreground-muted">
@@ -538,7 +632,7 @@ export default function ScannerPage() {
 
                 <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                   <p className="min-w-0 break-all font-mono text-xs text-foreground-secondary">
-                    {address}
+                    {assessment.walletAddress}
                   </p>
 
                   <button
@@ -552,50 +646,52 @@ export default function ScannerPage() {
                 </div>
 
                 <p className="mt-4 text-[10px] text-foreground-faint">
-                  {scanType === "wallet" ? "Wallet inspection" : "Transaction inspection"}
-                  {" · "}Simulated analysis
+                  Wallet inspection · {assessment.network}
                 </p>
               </div>
             </div>
 
+            {/* Assessment metadata */}
             <div className="rounded-lg border border-border bg-surface p-5 sm:p-6">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-semibold text-foreground">
-                  Risk breakdown
+                  Assessment details
                 </p>
-                <AlertTriangle size={17} className="text-danger" />
+
+                <Activity size={17} className="text-foreground-muted" />
               </div>
 
               <div className="mt-6 space-y-5">
-                {[
-                  { label: "Funding cluster", value: 92, color: "bg-danger" },
-                  { label: "Token approval", value: 78, color: "bg-warning" },
-                  { label: "Wallet reputation", value: 54, color: "bg-info" },
-                ].map((item) => (
-                  <div key={item.label}>
-                    <div className="mb-2 flex justify-between gap-3">
-                      <span className="text-xs text-foreground-secondary">
-                        {item.label}
-                      </span>
-                      <span className="font-mono text-xs text-foreground">
-                        {item.value}/100
-                      </span>
-                    </div>
+                <div>
+                  <p className="font-mono text-[9px] tracking-wider text-foreground-muted">
+                    NETWORK
+                  </p>
 
-                    <div className="h-1.5 overflow-hidden rounded-full bg-border">
-                      <div
-                        className={`h-full rounded-full ${item.color}`}
-                        style={{ width: `${item.value}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  <p className="mt-2 text-sm font-medium text-foreground">
+                    {assessment.network}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="font-mono text-[9px] tracking-wider text-foreground-muted">
+                    ASSESSMENT ID
+                  </p>
+
+                  <p className="mt-2 break-all font-mono text-xs text-foreground-secondary">
+                    {assessment.id}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="font-mono text-[9px] tracking-wider text-foreground-muted">
+                    ANALYSIS TIME
+                  </p>
+
+                  <p className="mt-2 text-xs text-foreground-secondary">
+                    {new Date(assessment.analyzedAt).toLocaleString()}
+                  </p>
+                </div>
               </div>
-
-              <p className="mt-6 border-t border-border pt-4 text-[10px] leading-5 text-foreground-muted">
-                Scores represent illustrative risk indicators, not validated
-                security measurements.
-              </p>
             </div>
           </div>
 
@@ -606,34 +702,72 @@ export default function ScannerPage() {
                 <p className="text-sm font-semibold text-foreground">
                   Security findings
                 </p>
+
                 <p className="mt-1 text-xs text-foreground-muted">
-                  {findings.length} simulated findings identified
+                  {assessment.findings.length} findings identified
                 </p>
               </div>
 
               <span className="rounded bg-danger-muted px-2 py-1 font-mono text-[10px] text-danger">
-                1 CRITICAL
+                {criticalCount} CRITICAL
               </span>
             </div>
 
             <div className="px-5">
-              {findings.map((finding) => (
-                <FindingItem key={finding.id} finding={finding} />
-              ))}
+              {assessment.findings.length > 0 ? (
+                assessment.findings.map((finding) => (
+                  <FindingItem key={finding.id} finding={finding} />
+                ))
+              ) : (
+                <div className="py-8 text-center">
+                  <ShieldCheck
+                    size={24}
+                    className="mx-auto text-success"
+                  />
+
+                  <p className="mt-3 text-sm font-medium text-foreground">
+                    No findings identified
+                  </p>
+
+                  <p className="mt-1 text-xs text-foreground-muted">
+                    No risk findings were returned for this assessment.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 
           {/* Recommendation */}
-          <div className="flex flex-col justify-between gap-4 rounded-lg border border-danger/30 bg-danger-muted/30 p-5 sm:flex-row sm:items-center">
+          <div
+            className={`flex flex-col justify-between gap-4 rounded-lg border p-5 sm:flex-row sm:items-center ${
+              assessment.level === "critical" || assessment.level === "high"
+                ? "border-danger/30 bg-danger-muted/30"
+                : "border-border bg-surface"
+            }`}
+          >
             <div className="flex items-start gap-3">
-              <ShieldAlert size={19} className="mt-0.5 shrink-0 text-danger" />
+              <ShieldAlert
+                size={19}
+                className={`mt-0.5 shrink-0 ${
+                  assessment.level === "critical" ||
+                  assessment.level === "high"
+                    ? "text-danger"
+                    : "text-foreground-muted"
+                }`}
+              />
+
               <div>
                 <p className="text-sm font-semibold text-foreground">
-                  Exercise caution before signing
+                  {assessment.level === "critical" ||
+                  assessment.level === "high"
+                    ? "Exercise caution before signing"
+                    : "Review assessment before proceeding"}
                 </p>
+
                 <p className="mt-1 text-xs leading-5 text-foreground-secondary">
-                  The simulated analysis identified multiple risk indicators.
-                  Verify the transaction and its instructions before proceeding.
+                  AegisSig assigned a {assessment.level} risk level with a score
+                  of {assessment.score}/100. Review all available findings
+                  before authorizing a transaction.
                 </p>
               </div>
             </div>
@@ -662,18 +796,22 @@ export default function ScannerPage() {
           </p>
 
           <p className="mx-auto mt-2 max-w-sm text-xs leading-5 text-foreground-muted">
-            Enter a wallet address or transaction signature above, or try the
-            sample input to explore the scanner interface.
+            Enter a Solana wallet address above, or try the sample input to
+            explore the scanner.
           </p>
         </section>
       )}
 
       {/* Footer note */}
       <div className="flex items-start gap-2 border-t border-border pt-5">
-        <Info size={13} className="mt-0.5 shrink-0 text-foreground-faint" />
+        <Info
+          size={13}
+          className="mt-0.5 shrink-0 text-foreground-faint"
+        />
+
         <p className="text-[10px] leading-5 text-foreground-faint">
-          AegisSig Scanner Preview · All analysis results are simulated and
-          should not be used to make real transaction security decisions.
+          AegisSig Security Scanner · Risk assessment results depend on the
+          availability and reliability of connected data sources.
         </p>
       </div>
     </div>

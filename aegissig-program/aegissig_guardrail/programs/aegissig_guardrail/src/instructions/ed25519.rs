@@ -103,10 +103,7 @@ pub fn verify_ed25519_instruction(
         GuardrailError::InvalidRiskAssessmentSignature
     );
 
-    // The Solana runtime's Ed25519 precompile validates the
-    // actual cryptographic signature before this instruction executes.
-    // Here we bind that verified signature to the expected signer
-    // and exact canonical assessment message.
+  
 
     let _signature_range =
         ED25519_SIGNATURE_OFFSET..ED25519_PUBLIC_KEY_OFFSET;
