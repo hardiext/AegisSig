@@ -277,3 +277,83 @@ fn test_deposit_unauthorized_authority_rejected() {
 
     println!("Unauthorized deposit rejection test passed!");
 }
+
+
+
+// Test 4: Custody owned by a non-System Program must be rejected
+#[test]
+fn test_deposit_custody_non_system_owner_rejected() {
+    let (mut svm, authority, vault, custody) = setup();
+
+    let mut custody_account = svm
+        .get_account(&custody)
+        .expect("Custody account should exist");
+
+    custody_account.owner = aegissig_guardrail::id();
+
+    svm.set_account(custody, custody_account)
+        .expect("Custody account should be updated");
+
+    let custody_before = svm.get_account(&custody).unwrap().lamports;
+
+    let instruction = create_deposit_instruction(
+        authority.pubkey(),
+        vault,
+        custody,
+        DEPOSIT_AMOUNT,
+    );
+
+    let result = send_transaction(&mut svm, &authority, instruction);
+
+    assert!(
+        result.is_err(),
+        "Deposit must reject custody owned by a non-System Program"
+    );
+
+    let custody_after = svm.get_account(&custody).unwrap().lamports;
+
+    assert_eq!(
+        custody_after,
+        custody_before,
+        "Custody balance must not change"
+    );
+}
+
+// Test 5: Custody containing data must be rejected
+#[test]
+fn test_deposit_custody_with_data_rejected() {
+    let (mut svm, authority, vault, custody) = setup();
+
+    let mut custody_account = svm
+        .get_account(&custody)
+        .expect("Custody account should exist");
+
+    custody_account.data = vec![1, 2, 3, 4];
+
+    svm.set_account(custody, custody_account)
+        .expect("Custody account should be updated");
+
+    let custody_before = svm.get_account(&custody).unwrap().lamports;
+
+    let instruction = create_deposit_instruction(
+        authority.pubkey(),
+        vault,
+        custody,
+        DEPOSIT_AMOUNT,
+    );
+
+    let result = send_transaction(&mut svm, &authority, instruction);
+
+    assert!(
+        result.is_err(),
+        "Deposit must reject custody containing data"
+    );
+
+    let custody_after = svm.get_account(&custody).unwrap().lamports;
+
+    assert_eq!(
+        custody_after,
+        custody_before,
+        "Custody balance must not change"
+    );
+}

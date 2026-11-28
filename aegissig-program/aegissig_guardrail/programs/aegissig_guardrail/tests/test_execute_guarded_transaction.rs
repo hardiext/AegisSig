@@ -9,12 +9,14 @@ use {
         InstructionData,
         ToAccountMetas,
     },
+    
     aegissig_guardrail::constants::*,
     litesvm::LiteSVM,
     solana_keypair::Keypair,
     solana_message::{Message, VersionedMessage},
     solana_signer::Signer,
     solana_transaction::versioned::VersionedTransaction,
+    solana_account::Account,
     aegissig_guardrail::state::VaultState,
     anchor_lang::AccountSerialize
 };
@@ -323,6 +325,7 @@ fn create_assessment(
         score,
         valid_until,
     );
+    
 
     send_transaction(&mut ctx.svm, &ctx.verifier, instruction)
         .expect("Risk assessment should succeed");
@@ -445,6 +448,61 @@ fn get_vault_state(
         &mut data,
     )
     .expect("Vault state should deserialize")
+}
+
+
+fn assert_vault_state_unchanged(
+    before: &aegissig_guardrail::state::VaultState,
+    after: &aegissig_guardrail::state::VaultState,
+    label: &str,
+) {
+    assert_eq!(
+        after.authority,
+        before.authority,
+        "{label}: authority changed"
+    );
+
+    assert_eq!(
+        after.custody_bump,
+        before.custody_bump,
+        "{label}: custody_bump changed"
+    );
+
+    assert_eq!(
+        after.spend_limit_lamports,
+        before.spend_limit_lamports,
+        "{label}: spend_limit_lamports changed"
+    );
+
+    assert_eq!(
+        after.spent_in_window_lamports,
+        before.spent_in_window_lamports,
+        "{label}: spent_in_window_lamports changed"
+    );
+
+    assert_eq!(
+        after.window_started_at,
+        before.window_started_at,
+        "{label}: window_started_at changed"
+    );
+
+    assert_eq!(
+        after.window_seconds,
+        before.window_seconds,
+        "{label}: window_seconds changed"
+    );
+
+    assert_eq!(
+        after.next_nonce,
+        before.next_nonce,
+        "{label}: next_nonce changed"
+    );
+
+    assert_eq!(
+        after.bump,
+        before.bump,
+        "{label}: bump changed"
+    );
 }
 
 fn get_balance(svm: &LiteSVM, address: &Pubkey) -> u64 {
@@ -1508,12 +1566,20 @@ fn test_execute_zero_window_rejected() {
         &ctx.authority,
         instruction,
     );
-
-    // Step 9: Transaksi harus ditolak.
-    assert!(
-        result.is_err(),
+    let error = result.expect_err(
         "Execution must reject a zero spending window"
     );
+
+    assert!(
+        error.contains("Custom(6005)"),
+        "Expected InvalidSpendingWindow (6005), got: {error}"
+    );
+
+    // // Step 9: Transaksi harus ditolak.
+    // assert!(
+    //     result.is_err(),
+    //     "Execution must reject a zero spending window"
+    // );
 
     // Step 10: Saldo custody tidak boleh berubah.
     assert_eq!(
@@ -1540,8 +1606,11 @@ fn test_execute_zero_window_rejected() {
 fn test_execute_cross_vault_risk_config_rejected() {
     let mut ctx = setup();
 
-    let (_, risk_config_b, _, custody_b) =
-        create_second_vault(&mut ctx);
+    // let (_, risk_config_b, _, custody_b) =
+    //     create_second_vault(&mut ctx);
+
+    let (vault_b, risk_config_b, _, custody_b) =
+    create_second_vault(&mut ctx);
 
     let recipient = Keypair::new().pubkey();
 
@@ -1557,6 +1626,12 @@ fn test_execute_cross_vault_risk_config_rejected() {
 
     let custody_b_before =
         get_balance(&ctx.svm, &custody_b);
+    
+    let vault_a_before =
+        get_vault_state(&ctx.svm, &ctx.vault);
+
+    let vault_b_before =
+        get_vault_state(&ctx.svm, &vault_b);
 
     let instruction = execute_instruction(
         ctx.authority.pubkey(),
@@ -1574,9 +1649,15 @@ fn test_execute_cross_vault_risk_config_rejected() {
         instruction,
     );
 
-    assert!(
-        result.is_err(),
+    
+
+    let error = result.expect_err(
         "Risk Config from Vault B must be rejected by Vault A"
+        );
+
+    assert!(
+        error.contains("Custom(2006)"),
+        "Expected ConstraintSeeds (2006), got: {error}"
     );
 
     assert_eq!(
@@ -1589,19 +1670,34 @@ fn test_execute_cross_vault_risk_config_rejected() {
         custody_b_before
     );
 
+    assert_vault_state_unchanged(
+        &vault_a_before,
+        &get_vault_state(&ctx.svm, &ctx.vault),
+        "Vault A",
+    );
+
+    assert_vault_state_unchanged(
+        &vault_b_before,
+        &get_vault_state(&ctx.svm, &vault_b),
+        "Vault B",
+    );
+
     assert!(
         !get_assessment(
             &ctx.svm,
             &ctx.risk_assessment
         ).consumed
     );
-}// STAGE 5.2.2: Risk Assessment from Vault B cannot be used by Vault A.
+}
+
 #[test]
 fn test_execute_cross_vault_risk_assessment_rejected() {
     let mut ctx = setup();
 
-    let (_, _, risk_assessment_b, custody_b) =
-        create_second_vault(&mut ctx);
+    // let (_, _, risk_assessment_b, custody_b) =
+    //     create_second_vault(&mut ctx);
+    let (vault_b, _, risk_assessment_b, custody_b) =
+     create_second_vault(&mut ctx);
 
     let recipient = Keypair::new().pubkey();
 
@@ -1617,6 +1713,24 @@ fn test_execute_cross_vault_risk_assessment_rejected() {
 
     let custody_b_before =
         get_balance(&ctx.svm, &custody_b);
+
+    let vault_a_before =
+        get_vault_state(&ctx.svm, &ctx.vault);
+
+    let vault_b_before =
+        get_vault_state(&ctx.svm, &vault_b);
+
+    assert_vault_state_unchanged(
+        &vault_a_before,
+        &get_vault_state(&ctx.svm, &ctx.vault),
+        "Vault A",
+    );
+
+    assert_vault_state_unchanged(
+        &vault_b_before,
+        &get_vault_state(&ctx.svm, &vault_b),
+        "Vault B",
+    );
 
     let instruction = execute_instruction(
         ctx.authority.pubkey(),
@@ -1634,69 +1748,17 @@ fn test_execute_cross_vault_risk_assessment_rejected() {
         instruction,
     );
 
-    assert!(
-        result.is_err(),
+    // println!(
+    //     "CROSS-VAULT ASSESSMENT ERROR: {:?}",
+    //     result.as_ref().err()
+    // );
+    let error = result.expect_err(
         "Risk Assessment from Vault B must be rejected by Vault A"
     );
 
-    assert_eq!(
-        get_balance(&ctx.svm, &ctx.custody),
-        custody_a_before
-    );
-
-    assert_eq!(
-        get_balance(&ctx.svm, &custody_b),
-        custody_b_before
-    );
-
     assert!(
-        !get_assessment(
-            &ctx.svm,
-            &ctx.risk_assessment
-        ).consumed
-    );
-}// STAGE 5.2.3: Custody from Vault B cannot be used by Vault A.
-#[test]
-fn test_execute_cross_vault_custody_rejected() {
-    let mut ctx = setup();
-
-    let (_, _, _, custody_b) =
-        create_second_vault(&mut ctx);
-
-    let recipient = Keypair::new().pubkey();
-
-    create_assessment(
-        &mut ctx,
-        recipient,
-        TEST_AMOUNT,
-        TEST_SCORE,
-    );
-
-    let custody_a_before =
-        get_balance(&ctx.svm, &ctx.custody);
-
-    let custody_b_before =
-        get_balance(&ctx.svm, &custody_b);
-
-    let instruction = execute_instruction(
-        ctx.authority.pubkey(),
-        ctx.vault,
-        ctx.risk_config,
-        ctx.risk_assessment,
-        custody_b,
-        recipient,
-        TEST_AMOUNT,
-    );
-
-    let result = send_transaction(
-        &mut ctx.svm,
-        &ctx.authority,
-        instruction,
-    );
-
-    assert!(
-        result.is_err(),
-        "Custody from Vault B must be rejected by Vault A"
+        error.contains("Custom(2006)"),
+        "Expected ConstraintSeeds (2006), got: {error}"
     );
 
     assert_eq!(
@@ -1716,3 +1778,317 @@ fn test_execute_cross_vault_custody_rejected() {
         ).consumed
     );
 }
+
+#[test]
+fn test_execute_cross_vault_custody_rejected() {
+    let mut ctx = setup();
+
+    // let (_, _, _, custody_b) =
+    //     create_second_vault(&mut ctx);
+
+    let (vault_b, _, _, custody_b) =
+        create_second_vault(&mut ctx);
+
+    let recipient = Keypair::new().pubkey();
+
+    create_assessment(
+        &mut ctx,
+        recipient,
+        TEST_AMOUNT,
+        TEST_SCORE,
+    );
+
+    let custody_a_before =
+        get_balance(&ctx.svm, &ctx.custody);
+
+    let custody_b_before =
+        get_balance(&ctx.svm, &custody_b);
+
+    let vault_a_before =
+        get_vault_state(&ctx.svm, &ctx.vault);
+
+    let vault_b_before =
+        get_vault_state(&ctx.svm, &vault_b);
+
+    assert_vault_state_unchanged(
+        &vault_a_before,
+        &get_vault_state(&ctx.svm, &ctx.vault),
+        "Vault A",
+    );
+
+    assert_vault_state_unchanged(
+        &vault_b_before,
+        &get_vault_state(&ctx.svm, &vault_b),
+        "Vault B",
+    );
+
+    
+
+    let instruction = execute_instruction(
+        ctx.authority.pubkey(),
+        ctx.vault,
+        ctx.risk_config,
+        ctx.risk_assessment,
+        custody_b,
+        recipient,
+        TEST_AMOUNT,
+    );
+
+    let result = send_transaction(
+        &mut ctx.svm,
+        &ctx.authority,
+        instruction,
+    );
+
+   
+
+    let error = result.expect_err(
+      "Custody from Vault B must be rejected by Vault A"
+    );
+
+    assert!(
+        error.contains("Custom(2006)"),
+        "Expected ConstraintSeeds (2006), got: {error}"
+    );
+
+    assert_eq!(
+        get_balance(&ctx.svm, &ctx.custody),
+        custody_a_before
+    );
+
+    assert_eq!(
+        get_balance(&ctx.svm, &custody_b),
+        custody_b_before
+    );
+
+    assert!(
+        !get_assessment(
+            &ctx.svm,
+            &ctx.risk_assessment
+        ).consumed
+    );
+}
+
+
+// Recipient owned by a non-System Program must be rejected.
+#[test]
+fn test_execute_recipient_non_system_owner_rejected() {
+    let mut ctx = setup();
+    let recipient = Keypair::new().pubkey();
+
+    create_assessment(&mut ctx, recipient, TEST_AMOUNT, TEST_SCORE);
+
+ 
+    let  account = Account {
+        lamports: 1_000_000,
+        data: Vec::new(),
+        owner: aegissig_guardrail::id(),
+        executable: false,
+        rent_epoch: 0,
+    };
+
+    ctx.svm
+        .set_account(recipient, account)
+        .expect("Recipient account should be created");
+
+    let custody_before = get_balance(&ctx.svm, &ctx.custody);
+    let recipient_before = get_balance(&ctx.svm, &recipient);
+
+    let instruction = execute_instruction(
+        ctx.authority.pubkey(),
+        ctx.vault,
+        ctx.risk_config,
+        ctx.risk_assessment,
+        ctx.custody,
+        recipient,
+        TEST_AMOUNT,
+    );
+
+    let result = send_transaction(&mut ctx.svm, &ctx.authority, instruction);
+
+    assert!(result.is_err(), "Non-System-owned recipient must be rejected");
+    assert_eq!(get_balance(&ctx.svm, &ctx.custody), custody_before);
+    assert_eq!(get_balance(&ctx.svm, &recipient), recipient_before);
+    assert!(!get_assessment(&ctx.svm, &ctx.risk_assessment).consumed);
+}
+
+// Recipient containing data must be rejected.
+#[test]
+fn test_execute_recipient_with_data_rejected() {
+    let mut ctx = setup();
+    let recipient = Keypair::new().pubkey();
+
+    create_assessment(&mut ctx, recipient, TEST_AMOUNT, TEST_SCORE);
+
+    let account = Account {
+        lamports: 1_000_000,
+        data: vec![1, 2, 3, 4],
+        owner: system_program::ID,
+        executable: false,
+        rent_epoch: 0,
+    };
+
+    ctx.svm
+        .set_account(recipient, account)
+        .expect("Recipient account should be created");
+
+    let custody_before = get_balance(&ctx.svm, &ctx.custody);
+    let recipient_before = get_balance(&ctx.svm, &recipient);
+
+    let instruction = execute_instruction(
+        ctx.authority.pubkey(),
+        ctx.vault,
+        ctx.risk_config,
+        ctx.risk_assessment,
+        ctx.custody,
+        recipient,
+        TEST_AMOUNT,
+    );
+
+    let result = send_transaction(&mut ctx.svm, &ctx.authority, instruction);
+
+    assert!(result.is_err(), "Recipient containing data must be rejected");
+    assert_eq!(get_balance(&ctx.svm, &ctx.custody), custody_before);
+    assert_eq!(get_balance(&ctx.svm, &recipient), recipient_before);
+    assert!(!get_assessment(&ctx.svm, &ctx.risk_assessment).consumed);
+}
+
+#[test]
+fn test_execute_custody_non_system_owner_rejected() {
+    let mut ctx = setup();
+
+    let recipient = Keypair::new().pubkey();
+
+    create_assessment(
+        &mut ctx,
+        recipient,
+        TEST_AMOUNT,
+        TEST_SCORE,
+    );
+
+    let custody_before = get_balance(&ctx.svm, &ctx.custody);
+    let recipient_before = get_balance(&ctx.svm, &recipient);
+
+    // Manipulate custody owner.
+    let mut custody_account = ctx
+        .svm
+        .get_account(&ctx.custody)
+        .expect("Custody account must exist");
+
+    custody_account.owner = aegissig_guardrail::id();
+
+    ctx.svm
+        .set_account(ctx.custody, custody_account)
+        .expect("Custody account must be updated");
+
+    // Build execute instruction.
+    let instruction = execute_instruction(
+        ctx.authority.pubkey(),
+        ctx.vault,
+        ctx.risk_config,
+        ctx.risk_assessment,
+        ctx.custody,
+        recipient,
+        TEST_AMOUNT,
+    );
+
+    // Execute transaction.
+    let result = send_transaction(
+        &mut ctx.svm,
+        &ctx.authority,
+        instruction,
+    );
+
+    assert!(
+        result.is_err(),
+        "Custody with non-System owner must be rejected"
+    );
+
+    assert_eq!(
+        get_balance(&ctx.svm, &ctx.custody),
+        custody_before,
+        "Custody balance must remain unchanged"
+    );
+
+    assert_eq!(
+        get_balance(&ctx.svm, &recipient),
+        recipient_before,
+        "Recipient balance must remain unchanged"
+    );
+
+    assert!(
+        !get_assessment(&ctx.svm, &ctx.risk_assessment).consumed,
+        "Assessment must remain unconsumed"
+    );
+}
+
+#[test]
+fn test_execute_custody_with_data_rejected() {
+    let mut ctx = setup();
+
+    let recipient = Keypair::new().pubkey();
+
+    create_assessment(
+        &mut ctx,
+        recipient,
+        TEST_AMOUNT,
+        TEST_SCORE,
+    );
+
+    let custody_before = get_balance(&ctx.svm, &ctx.custody);
+    let recipient_before = get_balance(&ctx.svm, &recipient);
+
+    // Manipulate custody data.
+    let mut custody_account = ctx
+        .svm
+        .get_account(&ctx.custody)
+        .expect("Custody account must exist");
+
+    custody_account.data = vec![1, 2, 3, 4];
+
+    ctx.svm
+        .set_account(ctx.custody, custody_account)
+        .expect("Custody account must be updated");
+
+    // Build execute instruction.
+    let instruction = execute_instruction(
+        ctx.authority.pubkey(),
+        ctx.vault,
+        ctx.risk_config,
+        ctx.risk_assessment,
+        ctx.custody,
+        recipient,
+        TEST_AMOUNT,
+    );
+
+    // Execute transaction.
+    let result = send_transaction(
+        &mut ctx.svm,
+        &ctx.authority,
+        instruction,
+    );
+
+    assert!(
+        result.is_err(),
+        "Custody with data must be rejected"
+    );
+
+    assert_eq!(
+        get_balance(&ctx.svm, &ctx.custody),
+        custody_before,
+        "Custody balance must remain unchanged"
+    );
+
+    assert_eq!(
+        get_balance(&ctx.svm, &recipient),
+        recipient_before,
+        "Recipient balance must remain unchanged"
+    );
+
+    assert!(
+        !get_assessment(&ctx.svm, &ctx.risk_assessment).consumed,
+        "Assessment must remain unconsumed"
+    );
+    
+}
+
