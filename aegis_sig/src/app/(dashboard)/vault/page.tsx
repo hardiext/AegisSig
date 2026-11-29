@@ -510,7 +510,7 @@ export default function VaultPage() {
                     <input
                       readOnly
                       value={
-                        vault.oraclePubkey || "Loading from /api/scanner/sign..."
+                        vault.oraclePubkey || "Fetching Oracle verifier key..."
                       }
                       className="h-11 w-full rounded-md border border-border bg-background-elevated px-3 font-mono text-xs text-foreground-muted outline-none"
                     />
@@ -594,10 +594,8 @@ export default function VaultPage() {
                       </h3>
                     </div>
                     <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
-                      Withdrawals from Custody require a signed backend risk
-                      assessment (<code className="font-mono">POST /api/scanner/sign</code>)
-                      and atomic execution via{" "}
-                      <code className="font-mono">execute_guarded_transaction</code>.
+                      Withdrawals from Custody require a signed Ed25519 Oracle
+                      risk assessment and atomic on-chain guardrail execution.
                     </p>
 
                     <div className="mt-3 space-y-2.5">

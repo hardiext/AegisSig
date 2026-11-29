@@ -303,13 +303,13 @@ export default function ScannerPage() {
                 </div>
               </div>
 
-              {/* Assessment ID Lookup (GET /api/scanner/[id]) */}
+              {/* Assessment ID Lookup */}
               <div className="mt-5 border-t border-border pt-5">
                 <label
                   htmlFor="lookup-id"
                   className="mb-2 block font-mono text-[10px] tracking-wider text-foreground-muted"
                 >
-                  LOAD ASSESSMENT BY ID (GET /api/scanner/[id])
+                  LOAD SAVED ASSESSMENT BY SCAN ID
                 </label>
 
                 <div className="flex min-w-0 flex-col gap-2 sm:flex-row">

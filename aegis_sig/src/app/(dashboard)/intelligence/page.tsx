@@ -17,8 +17,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Wallet,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import type {
   GraphEdge,
@@ -35,16 +33,10 @@ import {
   type HopFilter,
   type RiskFilter,
 } from "@/features/intelligence-ui/hooks/useIntelligenceGraph";
+import { FundingGraphCanvas } from "@/features/intelligence-ui/components/FundingGraphCanvas";
 import { formatLamportsToSol } from "@/features/scanner/services/vault-execution.service";
 
 const SAMPLE_WALLET = "4ctAq8ee8qXHd8wx2K7gwZw43Jnm3eFbptcotWb4WiA3";
-
-const riskColorMap: Record<RiskLevel, string> = {
-  critical: "#ef4444",
-  high: "#f59e0b",
-  medium: "#3b82f6",
-  low: "#22c55e",
-};
 
 const riskBadgeClass: Record<RiskLevel, string> = {
   critical: "bg-danger-muted text-danger",
@@ -65,59 +57,8 @@ function formatWindow(seconds: number): string {
   return `${(seconds / 86400).toFixed(1)}d`;
 }
 
-function formatSolAmount(amount: number | string): string {
-  const num = typeof amount === "number" ? amount : Number(amount);
-  if (!Number.isFinite(num) || num < 0) return "0";
-  if (Number.isInteger(num)) {
-    return formatLamportsToSol(String(num));
-  }
-  return (num / 1_000_000_000).toFixed(4).replace(/\.?0+$/, "");
-}
-
-interface PositionedNode extends GraphNode {
-  x: number;
-  y: number;
-}
-
-function layoutGraphNodes(nodes: GraphNode[]): PositionedNode[] {
-  const cx = 380;
-  const cy = 220;
-
-  const hop0 = nodes.filter((n) => n.hop === 0);
-  const hop1 = nodes.filter((n) => n.hop === 1);
-  const hop2 = nodes.filter((n) => n.hop === 2);
-
-  const positioned: PositionedNode[] = [];
-
-  hop0.forEach((node) => {
-    positioned.push({ ...node, x: cx, y: cy });
-  });
-
-  hop1.forEach((node, idx) => {
-    const angle = (2 * Math.PI * idx) / Math.max(1, hop1.length) - Math.PI / 2;
-    positioned.push({
-      ...node,
-      x: cx + Math.cos(angle) * 125,
-      y: cy + Math.sin(angle) * 105,
-    });
-  });
-
-  hop2.forEach((node, idx) => {
-    const angle =
-      (2 * Math.PI * idx) / Math.max(1, hop2.length) - Math.PI / 2 + 0.25;
-    positioned.push({
-      ...node,
-      x: cx + Math.cos(angle) * 265,
-      y: cy + Math.sin(angle) * 175,
-    });
-  });
-
-  return positioned;
-}
-
 export default function IntelligencePage() {
   const intel = useIntelligenceGraph("devnet");
-  const [zoom, setZoom] = useState(1);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
   useEffect(() => {
@@ -243,18 +184,13 @@ export default function IntelligencePage() {
     relatedByAddress,
   ]);
 
-  const positionedNodes = useMemo(
-    () => layoutGraphNodes(filteredNodes),
-    [filteredNodes],
-  );
-
   const nodeByAddress = useMemo(() => {
-    const map = new Map<string, PositionedNode>();
-    for (const node of positionedNodes) {
+    const map = new Map<string, GraphNode>();
+    for (const node of filteredNodes) {
       map.set(node.address, node);
     }
     return map;
-  }, [positionedNodes]);
+  }, [filteredNodes]);
 
   const visibleEdges = useMemo(() => {
     if (!intel.result) return [];
@@ -265,11 +201,11 @@ export default function IntelligencePage() {
   }, [augmentedGraph.edges, intel.result, nodeByAddress]);
 
   const selectedNode = useMemo(() => {
-    if (!intel.selectedAddress) return positionedNodes[0] ?? null;
+    if (!intel.selectedAddress) return filteredNodes[0] ?? null;
     return (
-      nodeByAddress.get(intel.selectedAddress) ?? positionedNodes[0] ?? null
+      nodeByAddress.get(intel.selectedAddress) ?? filteredNodes[0] ?? null
     );
-  }, [intel.selectedAddress, nodeByAddress, positionedNodes]);
+  }, [filteredNodes, intel.selectedAddress, nodeByAddress]);
 
   const selectedRelatedMeta = selectedNode
     ? relatedByAddress.get(selectedNode.address) ?? null
@@ -314,13 +250,13 @@ export default function IntelligencePage() {
             <p className="mt-3 max-w-2xl text-sm leading-6 text-foreground-secondary">
               Explore live 1-hop (direct) and 2-hop (indirect) funding
               relationships, common-funder clusters, sybil bursts, and threat
-              labels from <code className="font-mono">/api/intelligence</code>.
+              intelligence exposure.
             </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-2 text-xs text-foreground-muted">
             <span className="h-2 w-2 rounded-full bg-success" />
-            LIVE GRAPH API
+            LIVE TELEMETRY
           </div>
         </div>
       </section>
@@ -604,197 +540,21 @@ export default function IntelligencePage() {
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-label="Zoom out"
-                onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
-                className="rounded border border-border bg-surface p-1.5 text-foreground-secondary hover:text-foreground"
-              >
-                <ZoomOut size={14} />
-              </button>
-              <span className="font-mono text-[11px] text-foreground-muted">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                aria-label="Zoom in"
-                onClick={() => setZoom((z) => Math.min(1.6, +(z + 0.15).toFixed(2)))}
-                className="rounded border border-border bg-surface p-1.5 text-foreground-secondary hover:text-foreground"
-              >
-                <ZoomIn size={14} />
-              </button>
-            </div>
+            <span className="font-mono text-[10px] text-foreground-muted">
+              Scroll or drag graph to pan &amp; inspect · Click node for details
+            </span>
           </section>
 
           {/* Graph + Selected Wallet Detail */}
           <section className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(290px,0.95fr)]">
-            {/* SVG Graph */}
-            <div className="overflow-hidden rounded-lg border border-border bg-surface p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                <p className="text-xs font-semibold text-foreground">
-                  2-Hop Funding Relationship Graph
-                </p>
-                <div className="flex flex-wrap items-center gap-4 font-mono text-[10px] text-foreground-muted">
-                  <span className="flex items-center gap-1.5">
-                    <span className="inline-block h-0.5 w-4 bg-foreground-secondary" />
-                    Hop-1 Direct
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="inline-block h-0.5 w-4 border-t border-dashed border-foreground-muted" />
-                    Hop-2 Indirect
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-[#f59e0b]" />
-                    Sybil Dispersion
-                  </span>
-                </div>
-              </div>
-
-              {positionedNodes.length <= 1 && visibleEdges.length === 0 ? (
-                <div className="py-16 text-center">
-                  <Network
-                    size={24}
-                    className="mx-auto text-foreground-muted"
-                  />
-                  <p className="mt-3 text-xs font-medium text-foreground">
-                    No matching funding edges for current filters
-                  </p>
-                  <p className="mt-1 text-[11px] text-foreground-muted">
-                    {intel.result.availabilityReason ||
-                      "Adjust Hop, Risk, or Cluster filters to view connected wallets."}
-                  </p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <svg
-                    viewBox="0 0 760 440"
-                    className="h-[400px] w-full min-w-[540px]"
-                  >
-                    <g
-                      transform={`translate(380, 220) scale(${zoom}) translate(-380, -220)`}
-                    >
-                      {/* Concentric Hop Rings */}
-                      <circle
-                        cx={380}
-                        cy={220}
-                        r={115}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeOpacity={0.08}
-                        strokeDasharray="4 4"
-                      />
-                      <circle
-                        cx={380}
-                        cy={220}
-                        r={225}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeOpacity={0.06}
-                        strokeDasharray="4 4"
-                      />
-
-                      {/* Edges */}
-                      {visibleEdges.map((edge: GraphEdge) => {
-                        const src = nodeByAddress.get(edge.source);
-                        const dst = nodeByAddress.get(edge.target);
-                        if (!src || !dst) return null;
-                        const isSybilEdge = edge.id.startsWith("sybil:");
-                        const isHop2Edge = src.hop === 2 || dst.hop === 2;
-                        const midX = (src.x + dst.x) / 2;
-                        const midY = (src.y + dst.y) / 2;
-
-                        return (
-                          <g key={edge.id}>
-                            <line
-                              x1={src.x}
-                              y1={src.y}
-                              x2={dst.x}
-                              y2={dst.y}
-                              stroke={
-                                isSybilEdge
-                                  ? "#f59e0b"
-                                  : isHop2Edge
-                                    ? "#94a3b8"
-                                    : "#64748b"
-                              }
-                              strokeWidth={isSybilEdge ? 1.8 : isHop2Edge ? 1.4 : 2}
-                              strokeDasharray={
-                                isSybilEdge || isHop2Edge ? "5 4" : undefined
-                              }
-                              strokeOpacity={isSybilEdge ? 0.85 : 0.75}
-                            />
-                            <text
-                              x={midX}
-                              y={midY - 5}
-                              textAnchor="middle"
-                              className="fill-foreground-muted font-mono text-[9px]"
-                            >
-                              {formatSolAmount(edge.amount)} SOL
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {/* Nodes */}
-                      {positionedNodes.map((node) => {
-                        const isSelected = selectedNode?.id === node.id;
-                        const color =
-                          node.hop === 0
-                            ? "#9AB944"
-                            : riskColorMap[node.riskLevel];
-                        const radius = node.hop === 0 ? 22 : node.hop === 1 ? 16 : 13;
-
-                        return (
-                          <g
-                            key={node.id}
-                            onClick={() => intel.setSelectedAddress(node.address)}
-                            className="cursor-pointer"
-                          >
-                            {isSelected && (
-                              <circle
-                                cx={node.x}
-                                cy={node.y}
-                                r={radius + 6}
-                                fill="none"
-                                stroke={color}
-                                strokeWidth={2}
-                                strokeOpacity={0.5}
-                              />
-                            )}
-                            <circle
-                              cx={node.x}
-                              cy={node.y}
-                              r={radius}
-                              fill={color}
-                              fillOpacity={0.2}
-                              stroke={color}
-                              strokeWidth={2}
-                            />
-                            <text
-                              x={node.x}
-                              y={node.y + 3}
-                              textAnchor="middle"
-                              className="fill-foreground font-mono text-[9px] font-bold"
-                            >
-                              {node.hop === 0 ? "TARGET" : `H${node.hop}`}
-                            </text>
-                            <text
-                              x={node.x}
-                              y={node.y + radius + 13}
-                              textAnchor="middle"
-                              className="fill-foreground-secondary font-mono text-[9px]"
-                            >
-                              {shorten(node.address, 4, 4)}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </g>
-                  </svg>
-                </div>
-              )}
-            </div>
+            <FundingGraphCanvas
+              nodes={filteredNodes}
+              edges={visibleEdges}
+              relatedByAddress={relatedByAddress}
+              selectedAddress={selectedNode?.address ?? null}
+              availabilityReason={intel.result.availabilityReason}
+              onSelectAddress={intel.setSelectedAddress}
+            />
 
             {/* Selected Wallet Detail */}
             <aside className="rounded-lg border border-border bg-surface p-5">

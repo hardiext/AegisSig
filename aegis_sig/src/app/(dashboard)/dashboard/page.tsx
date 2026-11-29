@@ -1,8 +1,8 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
   Clock3,
@@ -12,9 +12,14 @@ import {
   ShieldAlert,
   ShieldCheck,
   Wallet,
+  X,
 } from "lucide-react";
 import type { RiskLevel, SolanaNetwork } from "@/types/common.types";
 import { useDashboardStats } from "@/features/dashboard-ui/hooks/useDashboardStats";
+import {
+  ScanActivityChart,
+  type EnrichedDailyBucket,
+} from "@/features/dashboard-ui/components/ScanActivityChart";
 
 const riskBadgeStyles: Record<RiskLevel, string> = {
   critical: "bg-danger-muted text-danger",
@@ -38,11 +43,15 @@ function shorten(value: string, head = 6, tail = 4): string {
 export default function DashboardPage() {
   const dash = useDashboardStats("devnet");
   const summary = dash.summary;
+  const [pinnedDay, setPinnedDay] = useState<EnrichedDailyBucket | null>(null);
 
-  const maxDailyCount = Math.max(
-    1,
-    ...(summary?.dailyTrend.map((d) => d.totalScans) ?? [1]),
-  );
+  const visibleRecentActivity = useMemo(() => {
+    const items = summary?.recentActivity ?? [];
+    if (!pinnedDay) return items;
+    return items.filter(
+      (item) => item.analyzedAt.slice(0, 10) === pinnedDay.dateKey,
+    );
+  }, [pinnedDay, summary?.recentActivity]);
 
   const totalDist = summary
     ? summary.riskDistribution.critical +
@@ -73,7 +82,10 @@ export default function DashboardPage() {
           <select
             aria-label="Solana network"
             value={dash.network}
-            onChange={(e) => dash.setNetwork(e.target.value as SolanaNetwork)}
+            onChange={(e) => {
+              setPinnedDay(null);
+              dash.setNetwork(e.target.value as SolanaNetwork);
+            }}
             className="h-9 rounded-md border border-border bg-surface px-2.5 font-mono text-xs text-foreground outline-none"
           >
             <option value="devnet">devnet</option>
@@ -201,58 +213,11 @@ export default function DashboardPage() {
           {/* 7-Day Activity Chart + Risk Distribution */}
           <section className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
             {/* 7-day trend */}
-            <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface">
-              <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-foreground">
-                    7-Day Scan Activity
-                  </p>
-                  <p className="mt-1 text-xs text-foreground-muted">
-                    Daily assessments and High/Critical detections
-                  </p>
-                </div>
-                <Activity size={17} className="shrink-0 text-foreground-muted" />
-              </div>
-
-              <div className="p-5">
-                {summary.dailyTrend.length === 0 ? (
-                  <p className="py-12 text-center text-xs text-foreground-muted">
-                    No trend data available yet.
-                  </p>
-                ) : (
-                  <div className="mt-2 flex h-44 items-end gap-3 border-b border-border pb-2">
-                    {summary.dailyTrend.map((day) => {
-                      const heightPct = Math.max(
-                        6,
-                        Math.round((day.totalScans / maxDailyCount) * 100),
-                      );
-                      return (
-                        <div
-                          key={day.label}
-                          className="flex flex-1 flex-col items-center gap-2"
-                        >
-                          <span className="font-mono text-[10px] text-foreground-muted">
-                            {day.totalScans}
-                          </span>
-                          <div className="flex h-28 w-full items-end justify-center">
-                            <div
-                              title={`${day.label}: ${day.totalScans} scans (${day.threats} threats)`}
-                              className={`w-full max-w-[36px] rounded-t transition-all ${
-                                day.threats > 0 ? "bg-danger/80" : "bg-primary"
-                              }`}
-                              style={{ height: `${heightPct}%` }}
-                            />
-                          </div>
-                          <span className="font-mono text-[10px] text-foreground-muted">
-                            {day.label}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+            <ScanActivityChart
+              dailyTrend={summary.dailyTrend}
+              pinnedDateKey={pinnedDay?.dateKey ?? null}
+              onTogglePinDay={setPinnedDay}
+            />
 
             {/* Risk Level Distribution */}
             <div className="min-w-0 rounded-lg border border-border bg-surface p-5">
@@ -281,7 +246,7 @@ export default function DashboardPage() {
                           <span className="font-mono uppercase text-foreground-secondary">
                             {level}
                           </span>
-                          <span className="font-mono text-foreground">
+                          <span className="font-mono tabular-nums text-foreground">
                             {count}{" "}
                             <span className="text-foreground-muted">
                               ({pct}%)
@@ -290,7 +255,7 @@ export default function DashboardPage() {
                         </div>
                         <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-border">
                           <div
-                            className={`h-full rounded-full ${riskBarColors[level]}`}
+                            className={`h-full rounded-full transition-all duration-150 ${riskBarColors[level]}`}
                             style={{ width: `${pct}%` }}
                           />
                         </div>
@@ -305,54 +270,93 @@ export default function DashboardPage() {
           {/* Recent Activity & Quick Actions */}
           <section className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
             <div className="min-w-0 rounded-lg border border-border bg-surface">
-              <div className="flex items-center justify-between border-b border-border px-5 py-4">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4">
+                <div className="flex flex-wrap items-center gap-2">
                   <Clock3 size={16} className="text-foreground-muted" />
                   <h2 className="text-sm font-semibold text-foreground">
                     Recent Activity
                   </h2>
+                  {pinnedDay && (
+                    <span className="rounded bg-[#191D19] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#F4F3ED]">
+                      {pinnedDay.label} &middot; {pinnedDay.dateDisplay}
+                    </span>
+                  )}
                 </div>
-                <Link
-                  href="/activity"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-foreground-secondary hover:text-foreground"
-                >
-                  View all
-                  <ArrowRight size={13} />
-                </Link>
+
+                <div className="flex items-center gap-2">
+                  {pinnedDay && (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedDay(null)}
+                      className="inline-flex items-center gap-1 rounded border border-[#191D19] bg-[#F4F3ED] px-2 py-1 font-mono text-[10px] font-medium text-[#191D19] transition-colors duration-150 hover:bg-[#FFFFFF]"
+                    >
+                      <X size={11} />
+                      Clear Day Filter
+                    </button>
+                  )}
+                  <Link
+                    href="/activity"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-foreground-secondary hover:text-foreground"
+                  >
+                    {pinnedDay ? "View in Activity Log" : "View all"}
+                    <ArrowRight size={13} />
+                  </Link>
+                </div>
               </div>
 
-              {summary.recentActivity.length === 0 ? (
+              {visibleRecentActivity.length === 0 ? (
                 <div className="px-5 py-10 text-center">
                   <ScanSearch
                     size={22}
                     className="mx-auto text-foreground-muted"
                   />
                   <p className="mt-3 text-sm font-medium text-foreground">
-                    No scans recorded yet
+                    {pinnedDay
+                      ? `No recent scans shown for ${pinnedDay.label} · ${pinnedDay.dateDisplay}`
+                      : "No scans recorded yet"}
                   </p>
                   <p className="mt-1 text-xs text-foreground-muted">
-                    Run your first wallet or transaction scan in the Scanner.
+                    {pinnedDay
+                      ? "Clear the day filter or open the full Activity Log to inspect older assessments."
+                      : "Run your first wallet or transaction scan in the Scanner."}
                   </p>
+                  {pinnedDay && (
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPinnedDay(null)}
+                        className="rounded border border-[#191D19] bg-[#FFFFFF] px-3 py-1.5 font-mono text-[11px] font-medium text-[#191D19] hover:bg-[#F4F3ED]"
+                      >
+                        Clear Day Filter
+                      </button>
+                      <Link
+                        href="/activity"
+                        className="inline-flex items-center gap-1 rounded bg-[#191D19] px-3 py-1.5 font-mono text-[11px] font-medium text-[#F4F3ED]"
+                      >
+                        View in Activity Log &rarr;
+                      </Link>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y divide-border">
-                  {summary.recentActivity.map((item) => (
+                  {visibleRecentActivity.map((item) => (
                     <Link
                       key={item.id}
                       href={`/scanner?id=${encodeURIComponent(item.id)}`}
-                      className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-surface-hover"
+                      className="flex items-center justify-between gap-4 px-5 py-4 transition-colors duration-150 hover:bg-surface-hover"
                     >
                       <div className="min-w-0">
                         <p className="font-mono text-xs font-medium text-foreground">
                           {shorten(item.walletAddress, 8, 6)}
                         </p>
-                        <p className="mt-1 font-mono text-[10px] text-foreground-muted">
+                        <p className="mt-1 font-mono text-[10px] tabular-nums text-foreground-muted">
                           {new Date(item.analyzedAt).toLocaleString()}
                         </p>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-3">
-                        <span className="font-mono text-xs font-semibold text-foreground">
+                        <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
                           {item.riskScore}/100
                         </span>
                         <span

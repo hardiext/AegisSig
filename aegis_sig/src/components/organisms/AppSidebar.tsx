@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { AegisSigMark } from "@/components/atoms/AegisSigMark";
 import { StatusDot } from "@/components/atoms/StatusDot";
 
 interface AppSidebarProps {
@@ -74,15 +75,13 @@ export function AppSidebar({
           onClick={onClose}
           className="group flex items-center gap-3"
         >
-          <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#191D19] text-primary">
-            <ShieldCheck size={18} strokeWidth={1.8} />
-          </div>
+          <AegisSigMark size={38} />
 
-          <div className="flex flex-col gap-0.5">
-            <span className="text-[15px] font-bold tracking-[-0.055em] text-foreground">
+          <div className="flex flex-col gap-0.5 leading-none">
+            <span className="text-[15px] font-bold tracking-[-0.04em] text-foreground">
               AEGISSIG
             </span>
-            <span className="font-data text-[9px] tracking-[0.12em] text-foreground-muted">
+            <span className="font-data text-[9px] tracking-[0.14em] text-foreground-muted">
               SECURITY CONSOLE
             </span>
           </div>

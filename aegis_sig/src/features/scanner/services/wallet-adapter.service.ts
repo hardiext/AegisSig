@@ -13,14 +13,20 @@ export interface SolanaWalletProvider {
   signTransaction<T extends Transaction | VersionedTransaction>(
     transaction: T,
   ): Promise<T>;
+  signAllTransactions?<T extends Transaction | VersionedTransaction>(
+    transactions: T[],
+  ): Promise<T[]>;
   signAndSendTransaction?<T extends Transaction | VersionedTransaction>(
     transaction: T,
     options?: SendOptions,
   ): Promise<{ signature: string }>;
-  on?(event: "connect" | "disconnect" | "accountChanged", handler: () => void): void;
+  on?(
+    event: "connect" | "disconnect" | "accountChanged",
+    handler: (arg?: unknown) => void,
+  ): void;
   removeListener?(
     event: "connect" | "disconnect" | "accountChanged",
-    handler: () => void,
+    handler: (arg?: unknown) => void,
   ): void;
 }
 

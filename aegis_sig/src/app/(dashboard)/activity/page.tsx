@@ -531,7 +531,7 @@ export default function ActivityPage() {
                   {activity.isLoadingDetail && (
                     <div className="flex items-center gap-2 py-6 text-xs text-foreground-muted">
                       <LoaderCircle size={15} className="animate-spin" />
-                      Loading full findings from /api/scanner/[id]...
+                      Loading full assessment findings...
                     </div>
                   )}
 
