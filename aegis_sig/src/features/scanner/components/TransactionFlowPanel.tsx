@@ -400,10 +400,20 @@ export function TransactionFlowPanel({
                 <input
                   id="sign-vault"
                   value={txFlow.vaultAddress}
+                  readOnly={wallet.connected}
                   onChange={(e) => txFlow.setVaultAddress(e.target.value)}
                   placeholder="VaultState PDA (auto-derived when wallet connected)"
-                  className="h-11 w-full rounded-md border border-border bg-background px-3 font-mono text-xs text-foreground outline-none focus:border-foreground"
+                  className={`h-11 w-full rounded-md border border-border px-3 font-mono text-xs outline-none focus:border-foreground ${
+                    wallet.connected
+                      ? "bg-background-elevated text-foreground-secondary"
+                      : "bg-background text-foreground"
+                  }`}
                 />
+                <p className="mt-1 font-mono text-[10px] text-foreground-muted">
+                  {wallet.connected
+                    ? "Bound to connected wallet authority ([b\"vault\", authority])"
+                    : "Connect wallet to auto-derive your Vault PDA"}
+                </p>
               </div>
 
               <div>
@@ -486,7 +496,7 @@ export function TransactionFlowPanel({
               <button
                 type="button"
                 disabled={txFlow.isSigning}
-                onClick={txFlow.requestSign}
+                onClick={() => void txFlow.requestSign(wallet.publicKey)}
                 className="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-70"
               >
                 {txFlow.isSigning ? (

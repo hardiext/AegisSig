@@ -34,6 +34,45 @@ export function useWalletAdapter() {
     return () => window.clearTimeout(timer);
   }, [refreshWallets]);
 
+  useEffect(() => {
+    const provider = providerRef.current;
+    if (!provider || !state.connected) {
+      return;
+    }
+
+    const handleDisconnect = () => {
+      providerRef.current = null;
+      setState((prev) => ({
+        ...prev,
+        connected: false,
+        connecting: false,
+        publicKey: null,
+        walletName: null,
+      }));
+    };
+
+    const handleAccountChanged = () => {
+      const nextKey = provider.publicKey?.toBase58?.() ?? null;
+      if (!nextKey) {
+        handleDisconnect();
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        publicKey: nextKey,
+        error: null,
+      }));
+    };
+
+    provider.on?.("disconnect", handleDisconnect);
+    provider.on?.("accountChanged", handleAccountChanged);
+
+    return () => {
+      provider.removeListener?.("disconnect", handleDisconnect);
+      provider.removeListener?.("accountChanged", handleAccountChanged);
+    };
+  }, [state.connected]);
+
   const connect = useCallback(async (preferredName?: string) => {
     const detected = getWalletProviderByName(preferredName);
     if (!detected) {

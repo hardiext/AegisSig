@@ -153,16 +153,27 @@ export function buildGuardedVaultTransaction(params: {
 
   const programId = new PublicKey(signedAssessment.programId);
   const authority = new PublicKey(authorityAddress);
+  const derivedPdas = deriveClientVaultPdas(
+    authority.toBase58(),
+    programId.toBase58(),
+  );
+
   const vault = new PublicKey(signedAssessment.vault);
+  if (!vault.equals(derivedPdas.vault)) {
+    throw new Error(
+      `Vault PDA mismatch: Signed assessment targets vault ${vault.toBase58()}, ` +
+        `but connected wallet ${authority.toBase58()} derives vault ${derivedPdas.vault.toBase58()} ` +
+        `under program ${programId.toBase58()}. ExecuteGuardedTransaction requires the Vault PDA ` +
+        `derived from [b"vault", authority].`,
+    );
+  }
+
   const riskConfig = new PublicKey(signedAssessment.riskConfigPda);
   const riskAssessment = new PublicKey(signedAssessment.riskAssessmentPda);
   const recipient = new PublicKey(signedAssessment.recipient);
   const amountLamports = BigInt(signedAssessment.amountLamports);
 
-  const [custody] = PublicKey.findProgramAddressSync(
-    [VAULT_SOL_SEED, vault.toBytes()],
-    programId,
-  );
+  const custody = derivedPdas.custody;
 
   const ed25519Ix = new TransactionInstruction({
     programId: Ed25519Program.programId,

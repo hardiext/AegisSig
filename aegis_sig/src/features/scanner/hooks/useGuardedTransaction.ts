@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import type { Transaction } from "@solana/web3.js";
+import { useCallback, useEffect, useState } from "react";
+import { PublicKey, type Transaction } from "@solana/web3.js";
 import type {
   SolanaNetwork,
   WalletRiskAssessment,
@@ -13,12 +13,14 @@ import type {
   TransactionStage,
 } from "@/features/scanner/types/scanner-ui.types";
 import {
+  getOraclePublicKey,
   requestSignedAssessment,
   scanTransaction,
 } from "@/features/scanner/services/scanner-client.service";
 import {
   buildGuardedVaultTransaction,
   buildSampleTransferTransactionBase64,
+  DEFAULT_AEGISSIG_PROGRAM_ID,
   deriveClientVaultPdas,
   getClientSolanaConnection,
   getExplorerTxUrl,
@@ -28,6 +30,19 @@ import {
 export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") {
   const [stage, setStage] = useState<TransactionStage>(1);
   const [network, setNetwork] = useState<SolanaNetwork>(initialNetwork);
+  const [programId, setProgramId] = useState<string>(DEFAULT_AEGISSIG_PROGRAM_ID);
+
+  useEffect(() => {
+    void getOraclePublicKey()
+      .then((info) => {
+        if (info.programId) {
+          setProgramId(info.programId);
+        }
+      })
+      .catch(() => {
+        // Fallback to DEFAULT_AEGISSIG_PROGRAM_ID
+      });
+  }, []);
 
   // Stage 1: Input & Simulation
   const [serializedTransaction, setSerializedTransaction] = useState("");
@@ -56,17 +71,18 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
   const [txSignature, setTxSignature] = useState<string | null>(null);
   const [explorerUrl, setExplorerUrl] = useState<string | null>(null);
 
-  const syncVaultFromAuthority = useCallback((authorityAddress: string) => {
-    try {
-      const pdas = deriveClientVaultPdas(authorityAddress);
-      setVaultAddress(pdas.vault.toBase58());
-      if (!walletAddress) {
-        setWalletAddress(authorityAddress);
+  const syncVaultFromAuthority = useCallback(
+    (authorityAddress: string) => {
+      try {
+        const pdas = deriveClientVaultPdas(authorityAddress, programId);
+        setVaultAddress(pdas.vault.toBase58());
+        setWalletAddress((prev) => prev || authorityAddress);
+      } catch {
+        // Ignore invalid key
       }
-    } catch {
-      // Ignore invalid key
-    }
-  }, [walletAddress]);
+    },
+    [programId],
+  );
 
   const prefillFromWalletScan = useCallback(
     (targetWallet: string, targetNetwork: SolanaNetwork) => {
@@ -156,66 +172,103 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
     }
   }, [network, recipientAddress, serializedTransaction, walletAddress]);
 
-  const requestSign = useCallback(async () => {
-    if (!vaultAddress.trim()) {
-      setSigningError(
-        "Vault address is required. Connect your wallet to auto-derive it or enter it manually.",
-      );
-      return;
-    }
+  const requestSign = useCallback(
+    async (connectedAuthority?: string | null) => {
+      let effectiveVault = vaultAddress.trim();
 
-    if (!recipientAddress.trim()) {
-      setSigningError("Recipient address is required.");
-      return;
-    }
+      if (connectedAuthority) {
+        const expectedVault = deriveClientVaultPdas(
+          connectedAuthority,
+          programId,
+        ).vault.toBase58();
 
-    const lamports = parseSolToLamports(solAmount);
-    if (!lamports) {
-      setSigningError("Enter a valid positive SOL amount (up to 9 decimals).");
-      return;
-    }
+        if (!effectiveVault) {
+          effectiveVault = expectedVault;
+          setVaultAddress(expectedVault);
+        } else if (effectiveVault !== expectedVault) {
+          setSigningError(
+            `Vault PDA mismatch: ExecuteGuardedTransaction requires the Vault PDA derived from your connected wallet (${expectedVault}), not ${effectiveVault}.`,
+          );
+          return;
+        }
+      }
 
-    setSigningError(null);
-    setSignedResult(null);
-    setExecutionStatus("idle");
-    setExecutionError(null);
-    setTxSignature(null);
-    setExplorerUrl(null);
-    setIsSigning(true);
+      if (!effectiveVault) {
+        setSigningError(
+          "Vault address is required. Connect your wallet to auto-derive it or enter it manually.",
+        );
+        return;
+      }
 
-    try {
-      const result = await requestSignedAssessment({
-        network,
-        vaultAddress: vaultAddress.trim(),
-        recipientAddress: recipientAddress.trim(),
-        amountLamports: lamports.toString(),
-        ttlSeconds: Math.min(300, Math.max(1, Math.trunc(ttlSeconds))),
-        ...(serializedTransaction.trim().length >= 16
-          ? { serializedTransaction: serializedTransaction.trim() }
-          : {}),
-        persist: true,
-      });
+      if (!recipientAddress.trim()) {
+        setSigningError("Recipient address is required.");
+        return;
+      }
 
-      setSignedResult(result);
-      setSimulationAssessment(result.assessment);
-      setStage(3);
-    } catch (err) {
-      setSigningError(
-        err instanceof Error
-          ? err.message
-          : "Oracle signing request failed.",
-      );
-    } finally {
-      setIsSigning(false);
-    }
-  }, [
-    network,
-    recipientAddress,
-    serializedTransaction,
-    solAmount,
-    ttlSeconds,
-    vaultAddress,
-  ]);
+      const lamports = parseSolToLamports(solAmount);
+      if (!lamports) {
+        setSigningError("Enter a valid positive SOL amount (up to 9 decimals).");
+        return;
+      }
+
+      setSigningError(null);
+      setSignedResult(null);
+      setExecutionStatus("idle");
+      setExecutionError(null);
+      setTxSignature(null);
+      setExplorerUrl(null);
+      setIsSigning(true);
+
+      try {
+        const connection = getClientSolanaConnection(network);
+        const vaultPubkey = new PublicKey(effectiveVault);
+        const vaultInfo = await connection.getAccountInfo(
+          vaultPubkey,
+          "confirmed",
+        );
+
+        if (!vaultInfo) {
+          throw new Error(
+            `Vault PDA ${effectiveVault} is not initialized on ${network}. Initialize your Vault on the Guardrail Vault page first.`,
+          );
+        }
+
+        const result = await requestSignedAssessment({
+          network,
+          programId,
+          vaultAddress: effectiveVault,
+          recipientAddress: recipientAddress.trim(),
+          amountLamports: lamports.toString(),
+          ttlSeconds: Math.min(300, Math.max(1, Math.trunc(ttlSeconds))),
+          ...(serializedTransaction.trim().length >= 16
+            ? { serializedTransaction: serializedTransaction.trim() }
+            : {}),
+          persist: true,
+        });
+
+        setSignedResult(result);
+        setSimulationAssessment(result.assessment);
+        setStage(3);
+      } catch (err) {
+        setSigningError(
+          err instanceof Error
+            ? err.message
+            : "Oracle signing request failed.",
+        );
+      } finally {
+        setIsSigning(false);
+      }
+    },
+    [
+      network,
+      programId,
+      recipientAddress,
+      serializedTransaction,
+      solAmount,
+      ttlSeconds,
+      vaultAddress,
+    ],
+  );
 
   const executeGuardedTransaction = useCallback(
     async (params: {
