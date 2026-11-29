@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Transaction } from "@solana/web3.js";
 import type { SolanaNetwork } from "@/types/common.types";
+import { DEFAULT_AEGISSIG_PROGRAM_ID } from "@/lib/solana/vault-validation";
 import {
   getOraclePublicKey,
   requestSignedAssessment,
@@ -16,13 +17,14 @@ import {
 } from "@/features/scanner/services/vault-execution.service";
 import {
   buildDepositTransaction,
-  buildInitializeVaultTransaction,
   buildUpdateRiskConfigTransaction,
   buildUpdateSpendLimitTransaction,
+  ensureVaultInitialized,
   fetchOnChainVaultState,
 } from "@/features/vault-ui/services/vault-client.service";
 import type {
   OnChainVaultData,
+  VaultLifecycleStatus,
   VaultRecentTx,
   VaultTxStatus,
 } from "@/features/vault-ui/types/vault-ui.types";
@@ -33,6 +35,9 @@ export function useVaultManager(
   initialNetwork: SolanaNetwork = "devnet",
 ) {
   const [network, setNetwork] = useState<SolanaNetwork>(initialNetwork);
+  const [programId, setProgramId] = useState<string>(DEFAULT_AEGISSIG_PROGRAM_ID);
+  const [lifecycleStatus, setLifecycleStatus] =
+    useState<VaultLifecycleStatus>("idle");
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [vaultData, setVaultData] = useState<OnChainVaultData | null>(null);
@@ -56,7 +61,12 @@ export function useVaultManager(
 
   useEffect(() => {
     void getOraclePublicKey()
-      .then((info) => setOraclePubkey(info.verifierPublicKey))
+      .then((info) => {
+        setOraclePubkey(info.verifierPublicKey);
+        if (info.programId) {
+          setProgramId(info.programId);
+        }
+      })
       .catch(() => {
         // Non-fatal if oracle endpoint not yet configured
       });
@@ -64,38 +74,56 @@ export function useVaultManager(
 
   const refreshVault = useCallback(async () => {
     if (!authorityAddress) {
+      setLifecycleStatus("idle");
       setVaultData(null);
       setRecentTxs([]);
+      setLoadError(null);
       return;
     }
 
     setIsLoading(true);
+    setLifecycleStatus("checking");
     setLoadError(null);
 
     try {
-      const { vault, recentTxs: txs } = await fetchOnChainVaultState(
+      const result = await fetchOnChainVaultState(
         authorityAddress,
         network,
+        programId,
       );
-      setVaultData(vault);
-      setRecentTxs(txs);
-      if (vault.initialized) {
-        setMaxRiskScoreInput(String(vault.maxRiskScore));
-        setSpendLimitSolInput(formatLamportsToSol(vault.spendLimitLamports));
+      setVaultData(result.vault);
+      setRecentTxs(result.recentTxs);
+      setLifecycleStatus(result.status);
+
+      if (result.status === "ready") {
+        setMaxRiskScoreInput(String(result.vault.maxRiskScore));
+        setSpendLimitSolInput(
+          formatLamportsToSol(result.vault.spendLimitLamports),
+        );
+      } else if (
+        result.status === "validation_failed" ||
+        result.status === "check_failed"
+      ) {
+        setLoadError(
+          result.reason ||
+            "Failed to verify on-chain Vault state. Please retry.",
+        );
       }
+
       if (!withdrawRecipient) {
         setWithdrawRecipient(authorityAddress);
       }
     } catch (err) {
+      setLifecycleStatus("check_failed");
       setLoadError(
         err instanceof Error
           ? err.message
-          : "Failed to fetch on-chain Vault state.",
+          : "Network error while checking on-chain Vault state.",
       );
     } finally {
       setIsLoading(false);
     }
-  }, [authorityAddress, network, withdrawRecipient]);
+  }, [authorityAddress, network, programId, withdrawRecipient]);
 
   useEffect(() => {
     void refreshVault();
@@ -165,32 +193,75 @@ export function useVaultManager(
     const verifier = oraclePubkey || vaultData?.authorizedVerifier;
 
     if (!limitLamports) {
+      setTxStatus("failed");
+      setTxActionLabel("Initialize Vault");
       setTxError("Enter a valid positive spend limit in SOL.");
       return;
     }
     if (!Number.isInteger(windowSec) || windowSec <= 0) {
+      setTxStatus("failed");
+      setTxActionLabel("Initialize Vault");
       setTxError("Window seconds must be a positive integer.");
       return;
     }
     if (!verifier) {
+      setTxStatus("failed");
+      setTxActionLabel("Initialize Vault");
       setTxError("Oracle verifier public key is not available from backend.");
       return;
     }
 
-    await submitTransaction("Initialize Vault", (blockhash) =>
-      buildInitializeVaultTransaction({
+    setTxActionLabel("Initialize Vault");
+    setTxError(null);
+    setTxSignature(null);
+    setTxExplorerUrl(null);
+    setLifecycleStatus("initializing");
+    setTxStatus("building");
+
+    try {
+      const outcome = await ensureVaultInitialized({
         authorityAddress,
+        network,
         spendLimitLamports: limitLamports,
         windowSeconds: windowSec,
         authorizedVerifierAddress: verifier,
-        recentBlockhash: blockhash,
-      }),
-    );
+        signTransaction,
+        programId,
+        onStatusChange: (phase) => {
+          if (phase === "building" || phase === "checking") {
+            setTxStatus("building");
+          } else if (phase === "awaiting_signature") {
+            setTxStatus("awaiting_signature");
+          } else if (phase === "pending" || phase === "verifying") {
+            setTxStatus("pending");
+          }
+        },
+      });
+
+      if (outcome.signature) {
+        setTxSignature(outcome.signature);
+        setTxExplorerUrl(outcome.explorerUrl);
+      }
+
+      setTxStatus("confirmed");
+      await refreshVault();
+    } catch (err) {
+      setTxStatus("failed");
+      setTxError(
+        err instanceof Error
+          ? err.message
+          : "Vault initialization transaction failed.",
+      );
+      await refreshVault();
+    }
   }, [
     authorityAddress,
+    network,
     oraclePubkey,
+    programId,
+    refreshVault,
+    signTransaction,
     spendLimitSolInput,
-    submitTransaction,
     vaultData?.authorizedVerifier,
     windowSecondsInput,
   ]);
@@ -208,13 +279,14 @@ export function useVaultManager(
         authorityAddress,
         amountLamports: lamports,
         recentBlockhash: blockhash,
+        programId,
       }),
     );
-  }, [authorityAddress, depositSol, submitTransaction]);
+  }, [authorityAddress, depositSol, programId, submitTransaction]);
 
   const withdrawGuarded = useCallback(async () => {
-    if (!authorityAddress || !vaultData?.initialized) {
-      setTxError("Vault must be initialized before withdrawing.");
+    if (!authorityAddress || lifecycleStatus !== "ready" || !vaultData?.initialized) {
+      setTxError("Vault must be initialized and validated before withdrawing.");
       return;
     }
 
@@ -235,6 +307,8 @@ export function useVaultManager(
     try {
       const signed = await requestSignedAssessment({
         network,
+        programId,
+        authorityAddress,
         vaultAddress: vaultData.vaultAddress,
         recipientAddress: recipient,
         amountLamports: lamports.toString(),
@@ -258,7 +332,9 @@ export function useVaultManager(
     }
   }, [
     authorityAddress,
+    lifecycleStatus,
     network,
+    programId,
     submitTransaction,
     vaultData,
     withdrawRecipient,
@@ -266,7 +342,9 @@ export function useVaultManager(
   ]);
 
   const updateRiskConfiguration = useCallback(async () => {
-    if (!authorityAddress || !vaultData?.initialized) return;
+    if (!authorityAddress || lifecycleStatus !== "ready" || !vaultData?.initialized) {
+      return;
+    }
     const score = Number(maxRiskScoreInput);
     const verifier = vaultData.authorizedVerifier || oraclePubkey;
 
@@ -285,18 +363,23 @@ export function useVaultManager(
         authorizedVerifierAddress: verifier,
         maxRiskScore: score,
         recentBlockhash: blockhash,
+        programId,
       }),
     );
   }, [
     authorityAddress,
+    lifecycleStatus,
     maxRiskScoreInput,
     oraclePubkey,
+    programId,
     submitTransaction,
     vaultData,
   ]);
 
   const updateSpendLimit = useCallback(async () => {
-    if (!authorityAddress || !vaultData?.initialized) return;
+    if (!authorityAddress || lifecycleStatus !== "ready" || !vaultData?.initialized) {
+      return;
+    }
     const limitLamports = parseSolToLamports(spendLimitSolInput);
     if (!limitLamports) {
       setTxError("Enter a valid positive spend limit in SOL.");
@@ -308,13 +391,23 @@ export function useVaultManager(
         authorityAddress,
         newSpendLimitLamports: limitLamports,
         recentBlockhash: blockhash,
+        programId,
       }),
     );
-  }, [authorityAddress, spendLimitSolInput, submitTransaction, vaultData]);
+  }, [
+    authorityAddress,
+    lifecycleStatus,
+    programId,
+    spendLimitSolInput,
+    submitTransaction,
+    vaultData,
+  ]);
 
   return {
     network,
     setNetwork,
+    programId,
+    lifecycleStatus,
     isLoading,
     loadError,
     vaultData,

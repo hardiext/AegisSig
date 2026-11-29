@@ -8,6 +8,10 @@ import {
   SYSVAR_INSTRUCTIONS_PUBKEY,
   TransactionInstruction,
 } from "@solana/web3.js";
+import {
+  decodeVaultStateAccount,
+  deriveGuardrailPdas,
+} from "./vault-validation.ts";
 
 export const CANONICAL_RISK_MESSAGE_LEN = 137;
 export const ED25519_INSTRUCTION_LEN = 249;
@@ -405,12 +409,14 @@ export function buildVerifyRiskScoreInstruction(params: {
 }
 
 /**
- * Reads `VaultState.next_nonce` directly from the on-chain VaultState account.
+ * Reads `VaultState.next_nonce` directly from the on-chain VaultState account
+ * after validating account ownership, discriminator, stored authority, and canonical PDA.
  */
 export async function fetchVaultNextNonce(params: {
-  connection: Connection;
+  connection: Pick<Connection, "getAccountInfo">;
   vault: PublicKey;
   programId?: PublicKey;
+  expectedAuthority?: PublicKey;
 }): Promise<bigint> {
   const accountInfo = await params.connection.getAccountInfo(
     params.vault,
@@ -432,6 +438,30 @@ export async function fetchVaultNextNonce(params: {
   if (accountInfo.data.length < VAULT_MIN_ACCOUNT_SIZE) {
     throw new Error(
       `VaultState account data is too short (${accountInfo.data.length} bytes).`,
+    );
+  }
+
+  const decoded = decodeVaultStateAccount(accountInfo.data);
+
+  if (
+    params.expectedAuthority &&
+    decoded.authority !== params.expectedAuthority.toBase58()
+  ) {
+    throw new Error(
+      `VaultState authority mismatch: expected ${params.expectedAuthority.toBase58()}, on-chain authority is ${decoded.authority}.`,
+    );
+  }
+
+  const programIdForPda =
+    params.programId ?? new PublicKey(DEFAULT_AEGISSIG_PROGRAM_ID);
+  const expectedPda = deriveGuardrailPdas(
+    decoded.authority,
+    programIdForPda.toBase58(),
+  ).vault;
+
+  if (!expectedPda.equals(params.vault)) {
+    throw new Error(
+      `Vault PDA ${params.vault.toBase58()} does not match canonical PDA ${expectedPda.toBase58()} for authority ${decoded.authority}.`,
     );
   }
 

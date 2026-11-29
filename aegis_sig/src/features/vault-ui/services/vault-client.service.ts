@@ -3,14 +3,21 @@ import {
   SystemProgram,
   Transaction,
   TransactionInstruction,
+  type Connection,
 } from "@solana/web3.js";
 import type { SolanaNetwork } from "@/types/common.types";
 import {
+  checkOnChainVaultStatus,
   DEFAULT_AEGISSIG_PROGRAM_ID,
-  deriveClientVaultPdas,
+  deriveGuardrailPdas,
+  type VaultValidationStatus,
+} from "@/lib/solana/vault-validation";
+import {
   getClientSolanaConnection,
+  getExplorerTxUrl,
 } from "@/features/scanner/services/vault-execution.service";
 import type {
+  EnsureVaultInitializedResult,
   OnChainVaultData,
   VaultRecentTx,
 } from "@/features/vault-ui/types/vault-ui.types";
@@ -26,6 +33,11 @@ const UPDATE_SPEND_LIMIT_DISC = Uint8Array.from([
   131, 196, 230, 33, 32, 33, 197, 250,
 ]);
 
+const inFlightInitializations = new Map<
+  string,
+  Promise<EnsureVaultInitializedResult>
+>();
+
 function toBufferCompat(bytes: Uint8Array): Buffer {
   return typeof Buffer !== "undefined"
     ? Buffer.from(bytes)
@@ -35,17 +47,29 @@ function toBufferCompat(bytes: Uint8Array): Buffer {
 export async function fetchOnChainVaultState(
   authorityAddress: string,
   network: SolanaNetwork,
-): Promise<{ vault: OnChainVaultData; recentTxs: VaultRecentTx[] }> {
-  const connection = getClientSolanaConnection(network);
-  const pdas = deriveClientVaultPdas(authorityAddress, DEFAULT_AEGISSIG_PROGRAM_ID);
+  programId = DEFAULT_AEGISSIG_PROGRAM_ID,
+  connectionOverride?: Connection,
+): Promise<{
+  status: VaultValidationStatus;
+  reason: string | null;
+  vault: OnChainVaultData;
+  recentTxs: VaultRecentTx[];
+}> {
+  const connection = connectionOverride ?? getClientSolanaConnection(network);
+  const pdas = deriveGuardrailPdas(authorityAddress, programId);
 
-  const [vaultInfo, riskConfigInfo, custodyBalance, signatures] =
-    await Promise.all([
-      connection.getAccountInfo(pdas.vault, "confirmed"),
-      connection.getAccountInfo(pdas.riskConfig, "confirmed"),
-      connection.getBalance(pdas.custody, "confirmed"),
-      connection.getSignaturesForAddress(pdas.vault, { limit: 8 }).catch(() => []),
-    ]);
+  const [validation, custodyBalance, signatures] = await Promise.all([
+    checkOnChainVaultStatus({
+      connection,
+      programId,
+      authorityAddress,
+      includeRiskConfig: true,
+    }),
+    connection.getBalance(pdas.custody, "confirmed").catch(() => 0),
+    connection
+      .getSignaturesForAddress(pdas.vault, { limit: 8 })
+      .catch(() => []),
+  ]);
 
   const recentTxs: VaultRecentTx[] = signatures.map((s) => ({
     signature: s.signature,
@@ -57,10 +81,14 @@ export async function fetchOnChainVaultState(
         : null,
   }));
 
-  if (!vaultInfo || vaultInfo.data.length < 82) {
+  if (validation.status !== "ready" || !validation.vaultState) {
     return {
+      status: validation.status,
+      reason: validation.reason,
       vault: {
         initialized: false,
+        validationStatus: validation.status,
+        validationReason: validation.reason,
         network,
         programId: pdas.programId.toBase58(),
         authorityAddress,
@@ -81,31 +109,13 @@ export async function fetchOnChainVaultState(
     };
   }
 
-  const vaultBytes = new Uint8Array(vaultInfo.data);
-  const vaultView = new DataView(
-    vaultBytes.buffer,
-    vaultBytes.byteOffset,
-    vaultBytes.byteLength,
-  );
-
-  const spendLimitLamports = vaultView.getBigUint64(41, true);
-  const spentInWindowLamports = vaultView.getBigUint64(49, true);
-  const windowStartedAt = Number(vaultView.getBigInt64(57, true));
-  const windowSeconds = Number(vaultView.getBigInt64(65, true));
-  const nextNonce = vaultView.getBigUint64(73, true);
-
-  let maxRiskScore = 30;
-  let authorizedVerifier = "";
-
-  if (riskConfigInfo && riskConfigInfo.data.length >= 74) {
-    const cfgBytes = new Uint8Array(riskConfigInfo.data);
-    authorizedVerifier = new PublicKey(cfgBytes.slice(40, 72)).toBase58();
-    maxRiskScore = cfgBytes[72];
-  }
-
   return {
+    status: "ready",
+    reason: null,
     vault: {
       initialized: true,
+      validationStatus: "ready",
+      validationReason: null,
       network,
       programId: pdas.programId.toBase58(),
       authorityAddress,
@@ -114,16 +124,174 @@ export async function fetchOnChainVaultState(
       riskConfigAddress: pdas.riskConfig.toBase58(),
       riskAssessmentAddress: pdas.riskAssessment.toBase58(),
       custodyBalanceLamports: String(custodyBalance),
-      spendLimitLamports: spendLimitLamports.toString(),
-      spentInWindowLamports: spentInWindowLamports.toString(),
-      windowStartedAt,
-      windowSeconds,
-      nextNonce: nextNonce.toString(),
-      maxRiskScore,
-      authorizedVerifier,
+      spendLimitLamports: validation.vaultState.spendLimitLamports,
+      spentInWindowLamports: validation.vaultState.spentInWindowLamports,
+      windowStartedAt: validation.vaultState.windowStartedAt,
+      windowSeconds: validation.vaultState.windowSeconds,
+      nextNonce: validation.vaultState.nextNonce,
+      maxRiskScore: validation.riskConfig?.maxRiskScore ?? 30,
+      authorizedVerifier: validation.riskConfig?.authorizedVerifier ?? "",
     },
     recentTxs,
   };
+}
+
+export interface InitializeVaultConnectionLike {
+  getAccountInfo: Connection["getAccountInfo"];
+  getLatestBlockhash: Connection["getLatestBlockhash"];
+  sendRawTransaction: Connection["sendRawTransaction"];
+  confirmTransaction: Connection["confirmTransaction"];
+}
+
+export async function ensureVaultInitialized(params: {
+  authorityAddress: string;
+  network: SolanaNetwork;
+  spendLimitLamports: bigint;
+  windowSeconds: number;
+  authorizedVerifierAddress: string;
+  signTransaction: (tx: Transaction) => Promise<Transaction>;
+  programId?: string;
+  connection?: InitializeVaultConnectionLike;
+  onStatusChange?: (
+    phase: "checking" | "building" | "awaiting_signature" | "pending" | "verifying",
+  ) => void;
+}): Promise<EnsureVaultInitializedResult> {
+  const programId = (params.programId ?? DEFAULT_AEGISSIG_PROGRAM_ID).trim();
+  const dedupeKey = `${params.network}:${programId}:${params.authorityAddress.trim()}`;
+
+  const existing = inFlightInitializations.get(dedupeKey);
+  if (existing) {
+    return existing;
+  }
+
+  const run = (async (): Promise<EnsureVaultInitializedResult> => {
+    const connection: InitializeVaultConnectionLike =
+      params.connection ?? getClientSolanaConnection(params.network);
+    const pdas = deriveGuardrailPdas(params.authorityAddress, programId);
+    const vaultAddress = pdas.vault.toBase58();
+
+    params.onStatusChange?.("checking");
+    const preCheck = await checkOnChainVaultStatus({
+      connection,
+      programId,
+      authorityAddress: params.authorityAddress,
+      includeRiskConfig: true,
+    });
+
+    if (preCheck.status === "ready") {
+      return {
+        status: "ready",
+        alreadyInitialized: true,
+        signature: null,
+        explorerUrl: null,
+        vaultAddress,
+        reason: null,
+      };
+    }
+
+    if (preCheck.status === "check_failed") {
+      throw new Error(
+        preCheck.reason ||
+          `Unable to verify Vault PDA ${vaultAddress} on ${params.network} due to RPC failure.`,
+      );
+    }
+
+    if (preCheck.status === "validation_failed") {
+      throw new Error(
+        preCheck.reason ||
+          `Vault PDA ${vaultAddress} failed on-chain validation.`,
+      );
+    }
+
+    params.onStatusChange?.("building");
+    const latest = await connection.getLatestBlockhash("confirmed");
+    const tx = buildInitializeVaultTransaction({
+      authorityAddress: params.authorityAddress,
+      spendLimitLamports: params.spendLimitLamports,
+      windowSeconds: params.windowSeconds,
+      authorizedVerifierAddress: params.authorizedVerifierAddress,
+      recentBlockhash: latest.blockhash,
+      programId,
+    });
+
+    params.onStatusChange?.("awaiting_signature");
+    const signed = await params.signTransaction(tx);
+
+    params.onStatusChange?.("pending");
+    let sig: string;
+    try {
+      sig = await connection.sendRawTransaction(signed.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      });
+    } catch (sendErr) {
+      // Handle race condition where Vault was initialized concurrently between pre-check and send.
+      const raceCheck = await checkOnChainVaultStatus({
+        connection,
+        programId,
+        authorityAddress: params.authorityAddress,
+        includeRiskConfig: true,
+      });
+      if (raceCheck.status === "ready") {
+        return {
+          status: "ready",
+          alreadyInitialized: true,
+          signature: null,
+          explorerUrl: null,
+          vaultAddress,
+          reason: null,
+        };
+      }
+      throw sendErr;
+    }
+
+    const conf = await connection.confirmTransaction(
+      {
+        signature: sig,
+        blockhash: latest.blockhash,
+        lastValidBlockHeight: latest.lastValidBlockHeight,
+      },
+      "confirmed",
+    );
+
+    if (conf.value.err) {
+      throw new Error(
+        `Initialize Vault transaction failed on-chain: ${JSON.stringify(conf.value.err)}`,
+      );
+    }
+
+    // Mandatory post-confirmation re-fetch & validation before reporting ready.
+    params.onStatusChange?.("verifying");
+    const postCheck = await checkOnChainVaultStatus({
+      connection,
+      programId,
+      authorityAddress: params.authorityAddress,
+      includeRiskConfig: true,
+    });
+
+    if (postCheck.status !== "ready") {
+      throw new Error(
+        postCheck.reason ||
+          `Vault initialization transaction ${sig} confirmed, but post-confirmation Vault validation returned "${postCheck.status}".`,
+      );
+    }
+
+    return {
+      status: "ready",
+      alreadyInitialized: false,
+      signature: sig,
+      explorerUrl: getExplorerTxUrl(sig, params.network),
+      vaultAddress,
+      reason: null,
+    };
+  })();
+
+  inFlightInitializations.set(dedupeKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightInitializations.delete(dedupeKey);
+  }
 }
 
 export function buildInitializeVaultTransaction(params: {
@@ -132,12 +300,13 @@ export function buildInitializeVaultTransaction(params: {
   windowSeconds: number;
   authorizedVerifierAddress: string;
   recentBlockhash: string;
+  programId?: string;
 }): Transaction {
   const authority = new PublicKey(params.authorityAddress);
   const verifier = new PublicKey(params.authorizedVerifierAddress);
-  const pdas = deriveClientVaultPdas(
+  const pdas = deriveGuardrailPdas(
     params.authorityAddress,
-    DEFAULT_AEGISSIG_PROGRAM_ID,
+    params.programId ?? DEFAULT_AEGISSIG_PROGRAM_ID,
   );
 
   const data = new Uint8Array(8 + 8 + 8 + 32);
@@ -170,11 +339,12 @@ export function buildDepositTransaction(params: {
   authorityAddress: string;
   amountLamports: bigint;
   recentBlockhash: string;
+  programId?: string;
 }): Transaction {
   const authority = new PublicKey(params.authorityAddress);
-  const pdas = deriveClientVaultPdas(
+  const pdas = deriveGuardrailPdas(
     params.authorityAddress,
-    DEFAULT_AEGISSIG_PROGRAM_ID,
+    params.programId ?? DEFAULT_AEGISSIG_PROGRAM_ID,
   );
 
   const data = new Uint8Array(8 + 8);
@@ -204,12 +374,13 @@ export function buildUpdateRiskConfigTransaction(params: {
   authorizedVerifierAddress: string;
   maxRiskScore: number;
   recentBlockhash: string;
+  programId?: string;
 }): Transaction {
   const authority = new PublicKey(params.authorityAddress);
   const verifier = new PublicKey(params.authorizedVerifierAddress);
-  const pdas = deriveClientVaultPdas(
+  const pdas = deriveGuardrailPdas(
     params.authorityAddress,
-    DEFAULT_AEGISSIG_PROGRAM_ID,
+    params.programId ?? DEFAULT_AEGISSIG_PROGRAM_ID,
   );
 
   const data = new Uint8Array(8 + 32 + 1);
@@ -237,11 +408,12 @@ export function buildUpdateSpendLimitTransaction(params: {
   authorityAddress: string;
   newSpendLimitLamports: bigint;
   recentBlockhash: string;
+  programId?: string;
 }): Transaction {
   const authority = new PublicKey(params.authorityAddress);
-  const pdas = deriveClientVaultPdas(
+  const pdas = deriveGuardrailPdas(
     params.authorityAddress,
-    DEFAULT_AEGISSIG_PROGRAM_ID,
+    params.programId ?? DEFAULT_AEGISSIG_PROGRAM_ID,
   );
 
   const data = new Uint8Array(8 + 8);

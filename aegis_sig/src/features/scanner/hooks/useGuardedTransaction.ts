@@ -1,11 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { PublicKey, type Transaction } from "@solana/web3.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Transaction } from "@solana/web3.js";
 import type {
   SolanaNetwork,
   WalletRiskAssessment,
 } from "@/types/common.types";
+import {
+  checkOnChainVaultStatus,
+  DEFAULT_AEGISSIG_PROGRAM_ID,
+  deriveGuardrailPdas,
+} from "@/lib/solana/vault-validation";
 import type { SignedScannerResult } from "@/features/scanner/types/scanner.types";
 import type {
   ExecutionStatus,
@@ -20,23 +25,30 @@ import {
 import {
   buildGuardedVaultTransaction,
   buildSampleTransferTransactionBase64,
-  DEFAULT_AEGISSIG_PROGRAM_ID,
-  deriveClientVaultPdas,
   getClientSolanaConnection,
   getExplorerTxUrl,
   parseSolToLamports,
 } from "@/features/scanner/services/vault-execution.service";
+import { ensureVaultInitialized } from "@/features/vault-ui/services/vault-client.service";
+import type { VaultLifecycleStatus } from "@/features/vault-ui/types/vault-ui.types";
+
+const DEFAULT_INIT_SPEND_LIMIT_LAMPORTS = BigInt(5_000_000_000); // 5 SOL
+const DEFAULT_INIT_WINDOW_SECONDS = 86400; // 24h
 
 export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") {
   const [stage, setStage] = useState<TransactionStage>(1);
   const [network, setNetwork] = useState<SolanaNetwork>(initialNetwork);
   const [programId, setProgramId] = useState<string>(DEFAULT_AEGISSIG_PROGRAM_ID);
+  const [oraclePubkey, setOraclePubkey] = useState<string>("");
 
   useEffect(() => {
     void getOraclePublicKey()
       .then((info) => {
         if (info.programId) {
           setProgramId(info.programId);
+        }
+        if (info.verifierPublicKey) {
+          setOraclePubkey(info.verifierPublicKey);
         }
       })
       .catch(() => {
@@ -56,8 +68,14 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
     useState<ScannerDiagnostics | null>(null);
   const [simulationMessage, setSimulationMessage] = useState<string | null>(null);
 
-  // Stage 2: Risk Assessment & Signing Flow
+  // Stage 2: Risk Assessment, Vault Lifecycle & Signing Flow
+  const authorityRef = useRef<string | null>(null);
+  const [authorityAddress, setAuthorityAddress] = useState<string | null>(null);
   const [vaultAddress, setVaultAddress] = useState("");
+  const [vaultStatus, setVaultStatus] = useState<VaultLifecycleStatus>("idle");
+  const [vaultStatusReason, setVaultStatusReason] = useState<string | null>(null);
+  const [vaultInitError, setVaultInitError] = useState<string | null>(null);
+  const [vaultInitSignature, setVaultInitSignature] = useState<string | null>(null);
   const [recipientAddress, setRecipientAddress] = useState("");
   const [solAmount, setSolAmount] = useState("0.01");
   const [ttlSeconds, setTtlSeconds] = useState(180);
@@ -71,17 +89,123 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
   const [txSignature, setTxSignature] = useState<string | null>(null);
   const [explorerUrl, setExplorerUrl] = useState<string | null>(null);
 
-  const syncVaultFromAuthority = useCallback(
-    (authorityAddress: string) => {
+  const clearSigningAndExecutionState = useCallback(() => {
+    setSigningError(null);
+    setSignedResult(null);
+    setExecutionStatus("idle");
+    setExecutionError(null);
+    setTxSignature(null);
+    setExplorerUrl(null);
+    setStage((prev) => (prev === 3 ? (simulationAssessment ? 2 : 1) : prev));
+  }, [simulationAssessment]);
+
+  const checkVaultStatus = useCallback(
+    async (authority: string | null) => {
+      const normalized = authority?.trim() || null;
+      const previous = authorityRef.current;
+      authorityRef.current = normalized;
+
+      if (!normalized) {
+        setAuthorityAddress(null);
+        setVaultAddress("");
+        setVaultStatus("idle");
+        setVaultStatusReason(null);
+        setVaultInitError(null);
+        setVaultInitSignature(null);
+        clearSigningAndExecutionState();
+        return;
+      }
+
+      if (previous && previous !== normalized) {
+        clearSigningAndExecutionState();
+      }
+
+      setAuthorityAddress(normalized);
+      setVaultInitError(null);
+
       try {
-        const pdas = deriveClientVaultPdas(authorityAddress, programId);
+        const pdas = deriveGuardrailPdas(normalized, programId);
         setVaultAddress(pdas.vault.toBase58());
-        setWalletAddress((prev) => prev || authorityAddress);
+        setWalletAddress((prev) => prev || normalized);
       } catch {
-        // Ignore invalid key
+        setVaultStatus("validation_failed");
+        setVaultStatusReason("Invalid connected wallet authority public key.");
+        return;
+      }
+
+      setVaultStatus("checking");
+      setVaultStatusReason(null);
+
+      const connection = getClientSolanaConnection(network);
+      const validation = await checkOnChainVaultStatus({
+        connection,
+        programId,
+        authorityAddress: normalized,
+        includeRiskConfig: true,
+      });
+
+      // Ignore stale async response if wallet switched while RPC was in flight
+      if (authorityRef.current !== normalized) {
+        return;
+      }
+
+      setVaultStatus(validation.status);
+      setVaultStatusReason(validation.reason);
+    },
+    [clearSigningAndExecutionState, network, programId],
+  );
+
+  const syncVaultFromAuthority = useCallback(
+    (authority: string | null) => {
+      void checkVaultStatus(authority);
+    },
+    [checkVaultStatus],
+  );
+
+  const initializeVaultInline = useCallback(
+    async (params: {
+      authorityAddress: string;
+      signTransaction: (tx: Transaction) => Promise<Transaction>;
+    }) => {
+      const verifier = oraclePubkey;
+      if (!verifier) {
+        setVaultInitError(
+          "Oracle verifier public key is not loaded yet. Please retry in a moment.",
+        );
+        return;
+      }
+
+      setVaultInitError(null);
+      setVaultInitSignature(null);
+      setVaultStatus("initializing");
+      setVaultStatusReason(null);
+
+      try {
+        const outcome = await ensureVaultInitialized({
+          authorityAddress: params.authorityAddress,
+          network,
+          spendLimitLamports: DEFAULT_INIT_SPEND_LIMIT_LAMPORTS,
+          windowSeconds: DEFAULT_INIT_WINDOW_SECONDS,
+          authorizedVerifierAddress: verifier,
+          signTransaction: params.signTransaction,
+          programId,
+        });
+
+        if (outcome.signature) {
+          setVaultInitSignature(outcome.signature);
+        }
+
+        await checkVaultStatus(params.authorityAddress);
+      } catch (err) {
+        setVaultInitError(
+          err instanceof Error
+            ? err.message
+            : "Vault initialization transaction failed.",
+        );
+        await checkVaultStatus(params.authorityAddress);
       }
     },
-    [programId],
+    [checkVaultStatus, network, oraclePubkey, programId],
   );
 
   const prefillFromWalletScan = useCallback(
@@ -94,8 +218,8 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
   );
 
   const generateSampleTransaction = useCallback(
-    async (authorityAddress: string, toAddress: string) => {
-      if (!authorityAddress.trim() || !toAddress.trim()) {
+    async (fromAddress: string, toAddress: string) => {
+      if (!fromAddress.trim() || !toAddress.trim()) {
         setSimulationError(
           "Connect a wallet (or enter wallet address) and recipient address to build a sample transaction.",
         );
@@ -108,7 +232,7 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
 
       try {
         const base64 = await buildSampleTransferTransactionBase64({
-          fromAddress: authorityAddress,
+          fromAddress,
           toAddress,
           lamports: Number(lamportsBig),
           network,
@@ -174,31 +298,26 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
 
   const requestSign = useCallback(
     async (connectedAuthority?: string | null) => {
-      let effectiveVault = vaultAddress.trim();
-
-      if (connectedAuthority) {
-        const expectedVault = deriveClientVaultPdas(
-          connectedAuthority,
-          programId,
-        ).vault.toBase58();
-
-        if (!effectiveVault) {
-          effectiveVault = expectedVault;
-          setVaultAddress(expectedVault);
-        } else if (effectiveVault !== expectedVault) {
-          setSigningError(
-            `Vault PDA mismatch: ExecuteGuardedTransaction requires the Vault PDA derived from your connected wallet (${expectedVault}), not ${effectiveVault}.`,
-          );
-          return;
-        }
-      }
-
-      if (!effectiveVault) {
+      const activeAuthority = connectedAuthority?.trim() || authorityAddress;
+      if (!activeAuthority) {
         setSigningError(
-          "Vault address is required. Connect your wallet to auto-derive it or enter it manually.",
+          "Connect your Solana wallet first to derive and validate your Vault PDA.",
         );
         return;
       }
+
+      if (vaultStatus !== "ready") {
+        setSigningError(
+          vaultStatusReason ||
+            `Vault PDA must be in Vault Ready state before requesting an Oracle signature (current: ${vaultStatus}).`,
+        );
+        return;
+      }
+
+      const derivedVault = deriveGuardrailPdas(
+        activeAuthority,
+        programId,
+      ).vault.toBase58();
 
       if (!recipientAddress.trim()) {
         setSigningError("Recipient address is required.");
@@ -220,23 +339,11 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
       setIsSigning(true);
 
       try {
-        const connection = getClientSolanaConnection(network);
-        const vaultPubkey = new PublicKey(effectiveVault);
-        const vaultInfo = await connection.getAccountInfo(
-          vaultPubkey,
-          "confirmed",
-        );
-
-        if (!vaultInfo) {
-          throw new Error(
-            `Vault PDA ${effectiveVault} is not initialized on ${network}. Initialize your Vault on the Guardrail Vault page first.`,
-          );
-        }
-
         const result = await requestSignedAssessment({
           network,
           programId,
-          vaultAddress: effectiveVault,
+          authorityAddress: activeAuthority,
+          vaultAddress: derivedVault,
           recipientAddress: recipientAddress.trim(),
           amountLamports: lamports.toString(),
           ttlSeconds: Math.min(300, Math.max(1, Math.trunc(ttlSeconds))),
@@ -260,13 +367,15 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
       }
     },
     [
+      authorityAddress,
       network,
       programId,
       recipientAddress,
       serializedTransaction,
       solAmount,
       ttlSeconds,
-      vaultAddress,
+      vaultStatus,
+      vaultStatusReason,
     ],
   );
 
@@ -278,6 +387,38 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
       if (!signedResult) {
         setExecutionError(
           "No signed assessment bundle available. Complete Stage 2 first.",
+        );
+        return;
+      }
+
+      const activeAuthority = params.authorityAddress.trim();
+      if (!authorityAddress || activeAuthority !== authorityAddress) {
+        setExecutionStatus("failed");
+        setExecutionError(
+          "Connected wallet authority changed since the assessment was signed. Re-sign with the active wallet.",
+        );
+        return;
+      }
+
+      const expectedVault = deriveGuardrailPdas(
+        activeAuthority,
+        signedResult.signedAssessment.programId,
+      ).vault.toBase58();
+      if (signedResult.signedAssessment.vault !== expectedVault) {
+        setExecutionStatus("failed");
+        setExecutionError(
+          `Vault PDA mismatch: signed assessment targets ${signedResult.signedAssessment.vault}, but active authority ${activeAuthority} derives ${expectedVault}.`,
+        );
+        return;
+      }
+
+      if (
+        signedResult.signedAssessment.validUntil <=
+        Math.floor(Date.now() / 1000)
+      ) {
+        setExecutionStatus("failed");
+        setExecutionError(
+          "Signed risk assessment TTL has expired. Return to Stage 2 and request a fresh Oracle signature.",
         );
         return;
       }
@@ -337,7 +478,7 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
         );
       }
     },
-    [network, signedResult],
+    [authorityAddress, network, signedResult],
   );
 
   const resetFlow = useCallback(() => {
@@ -360,6 +501,8 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
     setStage,
     network,
     setNetwork,
+    programId,
+    oraclePubkey,
     serializedTransaction,
     setSerializedTransaction,
     walletAddress,
@@ -370,8 +513,12 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
     simulationAssessment,
     simulationDiagnostics,
     simulationMessage,
+    authorityAddress,
     vaultAddress,
-    setVaultAddress,
+    vaultStatus,
+    vaultStatusReason,
+    vaultInitError,
+    vaultInitSignature,
     recipientAddress,
     setRecipientAddress,
     solAmount,
@@ -386,6 +533,8 @@ export function useGuardedTransaction(initialNetwork: SolanaNetwork = "devnet") 
     txSignature,
     explorerUrl,
     syncVaultFromAuthority,
+    checkVaultStatus,
+    initializeVaultInline,
     prefillFromWalletScan,
     generateSampleTransaction,
     runSimulation,

@@ -34,6 +34,7 @@ export interface OraclePublicKeyInfo {
 export interface SignAssessmentRequest {
   network?: SolanaNetwork;
   programId?: string;
+  authorityAddress: string;
   vaultAddress: string;
   recipientAddress: string;
   amountLamports: string;

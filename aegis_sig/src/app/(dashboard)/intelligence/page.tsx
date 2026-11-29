@@ -65,6 +65,15 @@ function formatWindow(seconds: number): string {
   return `${(seconds / 86400).toFixed(1)}d`;
 }
 
+function formatSolAmount(amount: number | string): string {
+  const num = typeof amount === "number" ? amount : Number(amount);
+  if (!Number.isFinite(num) || num < 0) return "0";
+  if (Number.isInteger(num)) {
+    return formatLamportsToSol(String(num));
+  }
+  return (num / 1_000_000_000).toFixed(4).replace(/\.?0+$/, "");
+}
+
 interface PositionedNode extends GraphNode {
   x: number;
   y: number;
@@ -128,17 +137,89 @@ export default function IntelligencePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const relatedByAddress = useMemo(() => {
-    const map = new Map<string, RelatedWalletSummary>();
-    for (const rw of intel.result?.relatedWallets ?? []) {
-      map.set(rw.address, rw);
+  const augmentedGraph = useMemo(() => {
+    const empty = {
+      nodes: [] as GraphNode[],
+      edges: [] as GraphEdge[],
+      relatedMap: new Map<string, RelatedWalletSummary>(),
+    };
+    if (!intel.result) return empty;
+
+    const nodesMap = new Map<string, GraphNode>();
+    for (const n of intel.result.nodes) {
+      nodesMap.set(n.address, n);
     }
-    return map;
+
+    const edgesList: GraphEdge[] = [...intel.result.edges];
+    const edgePairKeys = new Set<string>(
+      edgesList.map((e) => `${e.source}->${e.target}`),
+    );
+
+    const relatedMap = new Map<string, RelatedWalletSummary>();
+    for (const rw of intel.result.relatedWallets) {
+      relatedMap.set(rw.address, rw);
+    }
+
+    for (const cluster of intel.result.clusterSummary.commonFunders) {
+      const avgAmount =
+        cluster.fundedWallets.length > 0
+          ? Math.round(
+              cluster.totalAmountLamports / cluster.fundedWallets.length,
+            )
+          : cluster.totalAmountLamports;
+
+      for (const recipient of cluster.fundedWallets) {
+        if (!nodesMap.has(recipient)) {
+          nodesMap.set(recipient, {
+            id: recipient,
+            address: recipient,
+            riskScore: 45,
+            riskLevel: "medium",
+            hop: 2,
+          });
+        }
+
+        if (!relatedMap.has(recipient)) {
+          relatedMap.set(recipient, {
+            address: recipient,
+            hop: 2,
+            relationDepthLabel: "2-hop",
+            role: "indirect_funder",
+            totalAmountLamports: avgAmount,
+            transferCount: 1,
+            riskScore: 45,
+            riskLevel: "medium",
+            clusterId: cluster.clusterId,
+          });
+        }
+
+        const pairKey = `${cluster.funderAddress}->${recipient}`;
+        if (!edgePairKeys.has(pairKey)) {
+          edgePairKeys.add(pairKey);
+          edgesList.push({
+            id: `sybil:${cluster.clusterId}:${cluster.funderAddress}:${recipient}`,
+            source: cluster.funderAddress,
+            target: recipient,
+            amount: avgAmount,
+            signature: cluster.signatures[0] ?? "",
+            timestamp: intel.result.analyzedAt,
+          });
+        }
+      }
+    }
+
+    return {
+      nodes: Array.from(nodesMap.values()),
+      edges: edgesList,
+      relatedMap,
+    };
   }, [intel.result]);
+
+  const relatedByAddress = augmentedGraph.relatedMap;
 
   const filteredNodes = useMemo(() => {
     if (!intel.result) return [];
-    return intel.result.nodes.filter((node) => {
+    return augmentedGraph.nodes.filter((node) => {
       if (node.hop === 0) return true;
       if (intel.hopFilter === "1-hop" && node.hop !== 1) return false;
       if (intel.hopFilter === "2-hop" && node.hop !== 2) return false;
@@ -154,6 +235,7 @@ export default function IntelligencePage() {
       return true;
     });
   }, [
+    augmentedGraph.nodes,
     intel.clusterFilter,
     intel.hopFilter,
     intel.result,
@@ -176,11 +258,11 @@ export default function IntelligencePage() {
 
   const visibleEdges = useMemo(() => {
     if (!intel.result) return [];
-    return intel.result.edges.filter(
+    return augmentedGraph.edges.filter(
       (edge) =>
         nodeByAddress.has(edge.source) && nodeByAddress.has(edge.target),
     );
-  }, [intel.result, nodeByAddress]);
+  }, [augmentedGraph.edges, intel.result, nodeByAddress]);
 
   const selectedNode = useMemo(() => {
     if (!intel.selectedAddress) return positionedNodes[0] ?? null;
@@ -195,11 +277,11 @@ export default function IntelligencePage() {
 
   const selectedEdges = useMemo(() => {
     if (!selectedNode || !intel.result) return [];
-    return intel.result.edges.filter(
+    return augmentedGraph.edges.filter(
       (e) =>
         e.source === selectedNode.address || e.target === selectedNode.address,
     );
-  }, [intel.result, selectedNode]);
+  }, [augmentedGraph.edges, intel.result, selectedNode]);
 
   const filteredClusters: CommonFunderCluster[] = useMemo(() => {
     const clusters = intel.result?.clusterSummary.commonFunders ?? [];
@@ -562,6 +644,10 @@ export default function IntelligencePage() {
                     <span className="inline-block h-0.5 w-4 border-t border-dashed border-foreground-muted" />
                     Hop-2 Indirect
                   </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-[#f59e0b]" />
+                    Sybil Dispersion
+                  </span>
                 </div>
               </div>
 
@@ -613,6 +699,7 @@ export default function IntelligencePage() {
                         const src = nodeByAddress.get(edge.source);
                         const dst = nodeByAddress.get(edge.target);
                         if (!src || !dst) return null;
+                        const isSybilEdge = edge.id.startsWith("sybil:");
                         const isHop2Edge = src.hop === 2 || dst.hop === 2;
                         const midX = (src.x + dst.x) / 2;
                         const midY = (src.y + dst.y) / 2;
@@ -624,10 +711,18 @@ export default function IntelligencePage() {
                               y1={src.y}
                               x2={dst.x}
                               y2={dst.y}
-                              stroke={isHop2Edge ? "#94a3b8" : "#64748b"}
-                              strokeWidth={isHop2Edge ? 1.4 : 2}
-                              strokeDasharray={isHop2Edge ? "5 4" : undefined}
-                              strokeOpacity={0.75}
+                              stroke={
+                                isSybilEdge
+                                  ? "#f59e0b"
+                                  : isHop2Edge
+                                    ? "#94a3b8"
+                                    : "#64748b"
+                              }
+                              strokeWidth={isSybilEdge ? 1.8 : isHop2Edge ? 1.4 : 2}
+                              strokeDasharray={
+                                isSybilEdge || isHop2Edge ? "5 4" : undefined
+                              }
+                              strokeOpacity={isSybilEdge ? 0.85 : 0.75}
                             />
                             <text
                               x={midX}
@@ -635,7 +730,7 @@ export default function IntelligencePage() {
                               textAnchor="middle"
                               className="fill-foreground-muted font-mono text-[9px]"
                             >
-                              {formatLamportsToSol(String(edge.amount))} SOL
+                              {formatSolAmount(edge.amount)} SOL
                             </text>
                           </g>
                         );

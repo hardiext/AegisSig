@@ -49,6 +49,27 @@ export async function GET(
         );
       }
 
+      const hasFundingOrSybilFindings =
+        cached.clusterSummary.hasSybilPattern ||
+        cached.clusterSummary.hasBurnerPassThrough ||
+        cached.findings.some(
+          (f) =>
+            f.type === "direct_funding" || f.type === "indirect_funding",
+        );
+
+      if (cached.edges.length === 0 && hasFundingOrSybilFindings) {
+        const hydrated = await analyzeWalletIntelligence({
+          address: cached.targetAddress,
+          network: cached.network,
+        });
+        return NextResponse.json({
+          success: true,
+          data: { ...hydrated, scanId: cached.scanId },
+          error: null,
+          message: "Live 2-hop funding graph hydrated for scan",
+        });
+      }
+
       return NextResponse.json({
         success: true,
         data: cached,

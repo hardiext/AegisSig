@@ -7,24 +7,13 @@ import type {
   SolanaNetwork,
 } from "@/types/common.types";
 import type { SignedScannerResult } from "@/features/scanner/types/scanner.types";
+import { isValidSolanaAddress } from "@/lib/solana/connection";
 import {
-  getSolanaConnection,
-  isValidSolanaAddress,
-  parseSolanaPublicKey,
-} from "@/lib/solana/connection";
-import {
-  buildCanonicalRiskMessage,
-  buildEd25519VerifyInstruction,
-  buildVerifyRiskScoreInstruction,
-  DEFAULT_ASSESSMENT_TTL_SECONDS,
-  deriveVaultPdas,
   exportVerifierPublicKey,
-  fetchVaultNextNonce,
   getAegissigProgramId,
   MAX_ASSESSMENT_TTL_SECONDS,
-  signRiskAssessment,
 } from "@/lib/solana/verifier";
-import { executeRiskScanPipeline } from "@/services/scanner-pipeline.service";
+import { handleSignAssessment } from "@/features/scanner/services/sign-assessment.service";
 
 const solanaAddressSchema = z
   .string()
@@ -86,6 +75,7 @@ const unsignedNonceSchema = z
 const signAssessmentSchema = z.object({
   network: networkSchema.optional(),
   programId: solanaAddressSchema.optional(),
+  authorityAddress: solanaAddressSchema,
   vaultAddress: solanaAddressSchema,
   recipientAddress: solanaAddressSchema,
   amountLamports: unsignedIntStringSchema.refine(
@@ -103,12 +93,6 @@ const signAssessmentSchema = z.object({
   fundingGraph: fundingGraphInputSchema.optional(),
   persist: z.boolean().optional(),
 });
-
-function getDefaultNetwork(): SolanaNetwork {
-  return process.env.NEXT_PUBLIC_SOLANA_NETWORK === "mainnet-beta"
-    ? "mainnet-beta"
-    : "devnet";
-}
 
 function jsonError(
   status: number,
@@ -166,7 +150,8 @@ export async function GET(): Promise<
 }
 
 /**
- * Runs pre-sign simulation + Threat Intel + Orang 3 Wallet Graph evaluation,
+ * Validates on-chain VaultState + authority/PDA consistency (fail-closed),
+ * runs pre-sign simulation + Threat Intel + Funding Graph evaluation,
  * builds the 137-byte canonical message, signs it with Ed25519, and returns
  * the signed assessment plus on-chain Anchor instruction parameters.
  */
@@ -188,122 +173,17 @@ export async function POST(
     return jsonError(400, issueMessage || "Invalid signed assessment payload.");
   }
 
-  const payload = parsed.data;
-  const network = payload.network ?? getDefaultNetwork();
-  const programId = getAegissigProgramId(payload.programId);
-  const vault = parseSolanaPublicKey(payload.vaultAddress);
-  const recipient = parseSolanaPublicKey(payload.recipientAddress);
-
   try {
-    const pipelineResult = await executeRiskScanPipeline({
-    network,
-    walletAddress: recipient.toBase58(),
-    serializedTransaction: payload.serializedTransaction,
-    fundingGraph: undefined,
-    persist: payload.persist ?? false,
-  });
+    const outcome = await handleSignAssessment(parsed.data);
 
-    const { evaluation } = pipelineResult;
-
-// FAIL-CLOSED: T and G must be available before signing.
-const threatStatus = evaluation.factorBreakdown.T.status;
-const graphStatus = evaluation.factorBreakdown.G.status;
-
-if (threatStatus !== "available" || graphStatus !== "available") {
-  const unavailableFactors = [
-    ...(threatStatus !== "available" ? ["Threat Intelligence (T)"] : []),
-    ...(graphStatus !== "available" ? ["Funding Graph (G)"] : []),
-  ];
-
-  return jsonError(
-    503,
-    `Signing rejected: required security checks unavailable: ${unavailableFactors.join(", ")}`,
-    "Risk assessment incomplete. Transaction signing is blocked.",
-  );
-}
-
-
-    const riskScore = Math.max(
-      0,
-      Math.min(100, Math.round(evaluation.assessment.score)),
-    );
-
-    const nonce =
-      payload.nonce !== undefined
-        ? payload.nonce
-        : await fetchVaultNextNonce({
-            connection: getSolanaConnection(network),
-            vault,
-            programId,
-          });
-
-    const ttlSeconds = payload.ttlSeconds ?? DEFAULT_ASSESSMENT_TTL_SECONDS;
-    const validUntil = Math.floor(Date.now() / 1000) + ttlSeconds;
-
-    const canonicalMessage = buildCanonicalRiskMessage({
-      programId,
-      vault,
-      recipient,
-      amountLamports: payload.amountLamports,
-      riskScore,
-      nonce,
-      validUntil,
-    });
-
-    const signed = signRiskAssessment(canonicalMessage);
-    const ed25519Ix = buildEd25519VerifyInstruction({
-      signature: signed.signature,
-      verifierPublicKey: signed.verifierPublicKey,
-      canonicalMessage,
-    });
-    const pdas = deriveVaultPdas({ programId, vault });
-    const verifyRiskScoreIx = buildVerifyRiskScoreInstruction({
-      programId,
-      vault,
-      riskConfig: pdas.riskConfig,
-      riskAssessment: pdas.riskAssessment,
-      recipient,
-      amountLamports: payload.amountLamports,
-      riskScore,
-      validUntil,
-    });
+    if (!outcome.ok) {
+      return jsonError(outcome.status, outcome.error, outcome.message);
+    }
 
     return NextResponse.json(
       {
         success: true,
-        data: {
-          assessment: evaluation.assessment,
-          factorBreakdown: evaluation.factorBreakdown,
-          criticalEscalationApplied: evaluation.criticalEscalationApplied,
-          fundingGraphStatus: evaluation.factorBreakdown.G.status,
-          signedAssessment: {
-            programId: programId.toBase58(),
-            vault: vault.toBase58(),
-            riskConfigPda: pdas.riskConfig.toBase58(),
-            riskAssessmentPda: pdas.riskAssessment.toBase58(),
-            recipient: recipient.toBase58(),
-            amountLamports: payload.amountLamports.toString(),
-            riskScore,
-            nonce: nonce.toString(),
-            validUntil,
-            verifierPublicKey: signed.verifierPublicKeyBase58,
-            canonicalMessageHex: canonicalMessage.toString("hex"),
-            canonicalMessageBase64: canonicalMessage.toString("base64"),
-            signatureBase58: signed.signatureBase58,
-            signatureBase64: signed.signatureBase64,
-            signatureHex: signed.signatureHex,
-            ed25519InstructionDataBase64: Buffer.from(ed25519Ix.data).toString(
-              "base64",
-            ),
-            verifyRiskScoreInstructionDataBase64: Buffer.from(
-              verifyRiskScoreIx.data,
-            ).toString("base64"),
-            instructionOrder: [
-              "Ed25519SigVerify111111111111111111111111111",
-              "verify_risk_score",
-            ],
-          },
-        },
+        data: outcome.data,
         error: null,
         message: "Signed risk assessment generated",
       },

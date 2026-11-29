@@ -1,19 +1,23 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   ArrowRight,
   Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   FileSignature,
   LoaderCircle,
   LockKeyhole,
   Play,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  WifiOff,
   XCircle,
 } from "lucide-react";
 import type { SolanaNetwork } from "@/types/common.types";
@@ -23,6 +27,7 @@ import {
   formatLamportsToSol,
   parseSolToLamports,
 } from "@/features/scanner/services/vault-execution.service";
+import type { VaultLifecycleStatus } from "@/features/vault-ui/types/vault-ui.types";
 import { DiagnosticsBar } from "./DiagnosticsBar";
 import { FactorBreakdownCard } from "./FactorBreakdownCard";
 import { FindingsList } from "./FindingsList";
@@ -39,16 +44,60 @@ const STAGES = [
   { id: 3 as const, label: "3. Guarded Vault Execute" },
 ];
 
+function getVaultStatusBadge(status: VaultLifecycleStatus, connected: boolean) {
+  if (!connected || status === "idle") {
+    return {
+      label: "Wallet Not Connected",
+      className: "bg-surface-active text-foreground-muted",
+    };
+  }
+  switch (status) {
+    case "checking":
+      return {
+        label: "Checking Vault",
+        className: "bg-warning-muted text-warning",
+      };
+    case "not_initialized":
+      return {
+        label: "Vault Not Initialized",
+        className: "bg-warning-muted text-warning",
+      };
+    case "initializing":
+      return {
+        label: "Initializing Vault",
+        className: "bg-warning-muted text-warning",
+      };
+    case "ready":
+      return {
+        label: "Vault Ready",
+        className: "bg-success-muted text-success",
+      };
+    case "validation_failed":
+      return {
+        label: "Vault Validation Failed",
+        className: "bg-danger-muted text-danger",
+      };
+    case "check_failed":
+      return {
+        label: "Network Error",
+        className: "bg-danger-muted text-danger",
+      };
+  }
+}
+
 export function TransactionFlowPanel({
   initialTargetAddress,
   initialNetwork = "devnet",
 }: TransactionFlowPanelProps) {
   const wallet = useWalletAdapter();
   const txFlow = useGuardedTransaction(initialNetwork);
+  const [copiedVault, setCopiedVault] = useState(false);
 
   useEffect(() => {
     if (wallet.connected && wallet.publicKey) {
       txFlow.syncVaultFromAuthority(wallet.publicKey);
+    } else {
+      txFlow.syncVaultFromAuthority(null);
     }
   }, [wallet.connected, wallet.publicKey, txFlow.syncVaultFromAuthority]);
 
@@ -59,6 +108,20 @@ export function TransactionFlowPanel({
   }, [initialTargetAddress, initialNetwork, txFlow.prefillFromWalletScan]);
 
   const parsedLamports = parseSolToLamports(txFlow.solAmount);
+  const vaultBadge = getVaultStatusBadge(txFlow.vaultStatus, wallet.connected);
+  const isVaultReady = wallet.connected && txFlow.vaultStatus === "ready";
+  const isVaultInitializing = txFlow.vaultStatus === "initializing";
+
+  const handleCopyVaultPda = async () => {
+    if (!txFlow.vaultAddress) return;
+    try {
+      await navigator.clipboard.writeText(txFlow.vaultAddress);
+      setCopiedVault(true);
+      window.setTimeout(() => setCopiedVault(false), 1600);
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
 
   const renderExecutionStatusBadge = () => {
     switch (txFlow.executionStatus) {
@@ -373,49 +436,205 @@ export function TransactionFlowPanel({
             </div>
           </div>
 
-          {/* Signing Flow Form */}
+          {/* Signing Flow Form (Read-only Derived Vault PDA + Explicit Lifecycle) */}
           <div className="rounded-lg border border-border bg-surface p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-3 border-b border-border pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
               <div>
                 <p className="text-sm font-semibold text-foreground">
                   Request Ed25519 Oracle Signature
                 </p>
                 <p className="mt-1 text-xs text-foreground-muted">
                   Calls <code className="font-mono">POST /api/scanner/sign</code>{" "}
-                  (fail-closed if Threat Intelligence T or Funding Graph G is
-                  unavailable).
+                  after verifying your derived Vault PDA is initialized and valid on{" "}
+                  <code className="font-mono">{txFlow.network}</code>.
                 </p>
               </div>
-              <FileSignature size={18} className="text-foreground-muted" />
+              <span
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-mono text-[10px] font-semibold uppercase ${vaultBadge.className}`}
+              >
+                {(txFlow.vaultStatus === "checking" ||
+                  txFlow.vaultStatus === "initializing") && (
+                  <LoaderCircle size={12} className="animate-spin" />
+                )}
+                {vaultBadge.label}
+              </span>
             </div>
 
-            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="sign-vault"
-                  className="mb-1.5 block font-mono text-[10px] tracking-wider text-foreground-muted"
-                >
-                  VAULT PDA ADDRESS
-                </label>
-                <input
-                  id="sign-vault"
-                  value={txFlow.vaultAddress}
-                  readOnly={wallet.connected}
-                  onChange={(e) => txFlow.setVaultAddress(e.target.value)}
-                  placeholder="VaultState PDA (auto-derived when wallet connected)"
-                  className={`h-11 w-full rounded-md border border-border px-3 font-mono text-xs outline-none focus:border-foreground ${
-                    wallet.connected
-                      ? "bg-background-elevated text-foreground-secondary"
-                      : "bg-background text-foreground"
-                  }`}
-                />
-                <p className="mt-1 font-mono text-[10px] text-foreground-muted">
-                  {wallet.connected
-                    ? "Bound to connected wallet authority ([b\"vault\", authority])"
-                    : "Connect wallet to auto-derive your Vault PDA"}
-                </p>
+            {/* Strictly Read-Only Vault Context Summary */}
+            <div className="mt-5 rounded-md border border-border bg-background-elevated p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                <div className="min-w-0">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-foreground-muted">
+                    DERIVED VAULT PDA (READ-ONLY)
+                  </p>
+                  <p className="mt-1 break-all font-mono text-xs font-medium text-foreground">
+                    {wallet.connected && txFlow.vaultAddress
+                      ? `Vault PDA: ${txFlow.vaultAddress}`
+                      : "Connect your Solana wallet to derive your Vault PDA"}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {wallet.connected && txFlow.vaultAddress && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyVaultPda()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-surface-hover"
+                    >
+                      {copiedVault ? (
+                        <>
+                          <Check size={12} className="text-success" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={12} />
+                          Copy Address
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {wallet.connected && (
+                    <button
+                      type="button"
+                      disabled={
+                        txFlow.vaultStatus === "checking" || isVaultInitializing
+                      }
+                      onClick={() => void txFlow.checkVaultStatus(wallet.publicKey)}
+                      className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-surface px-2.5 font-mono text-[11px] text-foreground-secondary hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        size={11}
+                        className={
+                          txFlow.vaultStatus === "checking" ? "animate-spin" : ""
+                        }
+                      />
+                      Re-check
+                    </button>
+                  )}
+                </div>
               </div>
 
+              <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 font-mono text-[11px] sm:grid-cols-2">
+                <p className="break-all text-foreground-secondary">
+                  <span className="text-foreground-muted">Connected Wallet:</span>{" "}
+                  {wallet.publicKey ?? "Not connected"}
+                </p>
+                <p className="break-all text-foreground-secondary">
+                  <span className="text-foreground-muted">Vault Authority:</span>{" "}
+                  {txFlow.authorityAddress ?? "Not connected"}
+                </p>
+                <p className="text-foreground-secondary">
+                  <span className="text-foreground-muted">Network:</span>{" "}
+                  {txFlow.network}
+                </p>
+                <p className="text-foreground-secondary">
+                  <span className="text-foreground-muted">Vault Status:</span>{" "}
+                  {vaultBadge.label}
+                </p>
+                <p className="break-all text-foreground-secondary">
+                  <span className="text-foreground-muted">Recipient:</span>{" "}
+                  {txFlow.recipientAddress.trim() || "Not set"}
+                </p>
+                <p className="text-foreground-secondary">
+                  <span className="text-foreground-muted">Amount &amp; TTL:</span>{" "}
+                  {txFlow.solAmount || "0"} SOL · {txFlow.ttlSeconds}s TTL
+                </p>
+              </div>
+            </div>
+
+            {/* Inline Automatic Vault Initialization Prompt when Not Initialized */}
+            {wallet.connected &&
+              (txFlow.vaultStatus === "not_initialized" ||
+                txFlow.vaultStatus === "initializing") && (
+                <div className="mt-4 rounded-md border border-warning/40 bg-warning-muted/20 p-4">
+                  <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-foreground">
+                        {isVaultInitializing
+                          ? "Initializing Vault on Solana..."
+                          : "Vault Not Initialized"}
+                      </p>
+                      <p className="text-xs leading-5 text-foreground-secondary">
+                        This wallet&apos;s Vault PDA does not exist on{" "}
+                        <strong className="text-foreground">{txFlow.network}</strong>{" "}
+                        yet. Initialize your Vault (creates on-chain VaultState &amp;
+                        RiskConfig via one wallet-approved transaction) before
+                        requesting an Oracle signature.
+                      </p>
+                      {txFlow.vaultInitError && (
+                        <p className="text-xs text-danger">
+                          {txFlow.vaultInitError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isVaultInitializing || !txFlow.oraclePubkey}
+                        onClick={() => {
+                          if (wallet.publicKey) {
+                            void txFlow.initializeVaultInline({
+                              authorityAddress: wallet.publicKey,
+                              signTransaction: wallet.signTransaction,
+                            });
+                          }
+                        }}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {isVaultInitializing ? (
+                          <>
+                            <LoaderCircle size={14} className="animate-spin" />
+                            Initializing...
+                          </>
+                        ) : txFlow.vaultInitError ? (
+                          <>
+                            <RefreshCw size={14} />
+                            Retry Initialize Vault
+                          </>
+                        ) : (
+                          <>
+                            <LockKeyhole size={14} />
+                            Initialize Vault Now
+                          </>
+                        )}
+                      </button>
+
+                      <Link
+                        href="/vault?returnTo=/scanner?tab=transaction"
+                        className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-surface px-3.5 text-xs font-medium text-foreground hover:bg-surface-hover"
+                      >
+                        Open Vault Page
+                        <ExternalLink size={12} />
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            {/* Validation Failed or Network Error Notice */}
+            {wallet.connected &&
+              (txFlow.vaultStatus === "validation_failed" ||
+                txFlow.vaultStatus === "check_failed") && (
+                <div className="mt-4 flex items-start gap-2.5 rounded-md border border-danger/30 bg-danger-muted/30 p-3 text-xs text-danger">
+                  {txFlow.vaultStatus === "check_failed" ? (
+                    <WifiOff size={15} className="mt-0.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                  )}
+                  <div>
+                    <p className="font-semibold">{vaultBadge.label}</p>
+                    <p className="mt-0.5">
+                      {txFlow.vaultStatusReason ||
+                        "Unable to verify on-chain Vault state."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
               <div>
                 <label
                   htmlFor="sign-recipient"
@@ -495,9 +714,9 @@ export function TransactionFlowPanel({
 
               <button
                 type="button"
-                disabled={txFlow.isSigning}
+                disabled={txFlow.isSigning || !isVaultReady}
                 onClick={() => void txFlow.requestSign(wallet.publicKey)}
-                className="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-70"
+                className="inline-flex h-11 items-center gap-2 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {txFlow.isSigning ? (
                   <>
@@ -507,7 +726,7 @@ export function TransactionFlowPanel({
                 ) : (
                   <>
                     <FileSignature size={15} />
-                    Sign Risk Assessment
+                    Request Oracle Signature
                   </>
                 )}
               </button>
