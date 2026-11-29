@@ -1,0 +1,48 @@
+## Contract Deployment Addresses
+
+**Network:** Solana Devnet
+
+**Program ID:**
+`14RMNyr6wBa49gM2Vtw4vC3kRFuTxSKCE2ph923VkpuF`
+
+**Solana Explorer:**
+https://explorer.solana.com/address/14RMNyr6wBa49gM2Vtw4vC3kRFuTxSKCE2ph923VkpuF?cluster=devnet
+
+## Public GitHub Repository
+
+**Repository:** https://github.com/YOUR_USERNAME/YOUR_REPOSITORY
+
+The repository contains the AegisSig source code, project documentation, and setup instructions for local development.
+
+## Setup Instructions
+
+### Prerequisites
+- Node.js and npm
+- Rust
+- Solana CLI
+- Anchor CLI
+
+### Clone Repository
+
+```bash
+git clone https://github.com/YOUR_USERNAME/YOUR_REPOSITORY.git
+cd YOUR_REPOSITORY
+```
+
+### Install Dependencies
+
+```bash
+npm install
+```
+
+### Configure Environment
+
+Create a `.env.local` file based on `.env.example` and configure the required environment variables.
+
+### Run Development Server
+
+```bash
+npm run dev
+```
+
+Open http://localhost:3000 to access the application.
